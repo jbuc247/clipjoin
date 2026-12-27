@@ -138,14 +138,23 @@ small,.dim{color:var(--mute)}
    ========================================================================== */
 .stage{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:18px 22px 8px;min-width:0;min-height:0}
 .frame{
-  width:min(100%,calc((100vh - 370px) * 16 / 9));
+  width:min(100%,calc((100vh - 380px) * 16 / 9));
   max-width:100%;
+  max-height:calc(100vh - 380px);
   aspect-ratio:16/9;
   position:relative;
   border-radius:14px;
   overflow:hidden;
   background:#000;
   box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px var(--line);
+}
+.frame[data-ratio="9:16"]{
+  width:min(100%,calc((100vh - 380px) * 9 / 16));
+  aspect-ratio:9/16;
+}
+.frame[data-ratio="1:1"]{
+  width:min(100%,calc(100vh - 380px));
+  aspect-ratio:1/1;
 }
 .clipbg{position:absolute;inset:0;transition:background .25s}
 .clipbg::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 0%,rgba(255,255,255,.14),transparent 60%),linear-gradient(transparent 60%,rgba(0,0,0,.55))}
@@ -193,6 +202,14 @@ small,.dim{color:var(--mute)}
   cursor:nwse-resize;display:none;touch-action:none;
 }
 .layer.sel .layer-resize{display:block}
+.img-layer{
+  position:absolute;transform:translate(-50%,-50%);cursor:move;
+  user-select:none;z-index:2;visibility:hidden;touch-action:none;line-height:0;
+}
+.img-layer img{display:block;width:100%;height:auto;pointer-events:none;border-radius:4px}
+.img-layer.sel{outline:1.5px dashed var(--accent);outline-offset:4px}
+.img-layer.sel .layer-resize{display:block}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .transport{width:min(100%,calc((100vh - 370px) * 16 / 9));display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
 .play{width:40px;height:40px;border-radius:50%;background:var(--text);color:#0b0c0f;display:grid;place-items:center;font-size:14px;flex:none}
 .play:hover{filter:brightness(1.06)}
@@ -360,6 +377,34 @@ small,.dim{color:var(--mute)}
   position:absolute;right:8px;top:4px;font-size:10px;color:var(--mute);
   background:rgba(11,12,15,.78);padding:2px 7px;border-radius:5px;z-index:4;pointer-events:none;
 }
+.block-strip{
+  position:absolute;top:0;bottom:0;left:0;border-radius:8px;overflow:hidden;
+  background-size:100% 100%;background-repeat:no-repeat;pointer-events:none;z-index:0;opacity:.62;
+}
+.block-strip::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(11,12,15,.48) 0%,rgba(11,12,15,.15) 48%,rgba(11,12,15,.68) 100%);
+}
+.ibar{
+  position:absolute;height:21px;border-radius:6px;
+  background:rgba(61,220,151,.16);border:1px solid rgba(61,220,151,.4);
+  font-size:10px;padding:2px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  cursor:grab;color:var(--text);text-align:left;line-height:15px;touch-action:none;
+}
+.ibar.dragging{cursor:grabbing;opacity:.85;z-index:5}
+.ibar.sel{background:var(--ok);color:#0b0c0f;border-color:var(--ok);font-weight:600}
+.clean-btn{
+  margin-top:3px;padding:2px 6px;border-radius:999px;font-size:9.5px;font-weight:600;
+  border:1px solid var(--line);background:var(--panel2);color:var(--mute);text-align:left;width:fit-content;
+}
+.clean-btn.on{background:rgba(61,220,151,.18);border-color:var(--ok);color:var(--ok)}
+.mtrack{
+  height:36px;display:flex;align-items:center;gap:10px;padding:0 10px;
+  background:linear-gradient(90deg,rgba(157,141,241,.22),rgba(91,140,255,.12));
+  border:1px solid rgba(157,141,241,.42);border-radius:9px;font-size:11px;
+}
+.mtrack b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.mtrack input[type="range"]{width:90px;accent-color:#a78bfa}
 .phd{
   position:absolute;top:6px;bottom:8px;width:2px;background:var(--text);
   left:calc(104px + (100% - 120px) * var(--p));pointer-events:none;z-index:6;
@@ -486,9 +531,14 @@ small,.dim{color:var(--mute)}
     <button type="button" class="icon-btn" id="redoBtn" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>↷</button>
   </div>
   <button type="button" class="ghost" id="newProjBtn" title="Clear all sample clips, text, and voiceover (Undoable)" style="padding:5px 11px;font-size:12px">New blank</button>
-  <div class="toggle" role="group" aria-label="Export resolution mode" title="Full 1920x1080 or Draft 640x360 (--preview)">
-    <button type="button" id="fullBtn" class="on" aria-pressed="true">Full 1080p</button>
-    <button type="button" id="draftBtn" aria-pressed="false">Draft 640×360</button>
+  <div class="toggle" role="group" aria-label="Aspect ratio" title="Canvas aspect ratio (16:9, 9:16, 1:1)">
+    <button type="button" class="ratio-btn on" data-ratio="16:9" aria-pressed="true">16:9</button>
+    <button type="button" class="ratio-btn" data-ratio="9:16" aria-pressed="false">9:16</button>
+    <button type="button" class="ratio-btn" data-ratio="1:1" aria-pressed="false">1:1</button>
+  </div>
+  <div class="toggle" role="group" aria-label="Export resolution mode" title="Full quality or Draft preview (--preview)">
+    <button type="button" id="fullBtn" class="on" aria-pressed="true">Full</button>
+    <button type="button" id="draftBtn" aria-pressed="false">Draft</button>
   </div>
   <span class="py-badge" id="pyBadge" title="Connected to local Python server.py + FFmpeg"><span class="py-dot" aria-hidden="true"></span>Python + FFmpeg</span>
   <div class="spacer"></div>
@@ -497,11 +547,11 @@ small,.dim{color:var(--mute)}
 
 <aside class="bin" aria-label="Media library and text presets">
   <h4>Upload</h4>
-  <button type="button" class="drop" id="drop" aria-label="Upload video or audio files">
+  <button type="button" class="drop" id="drop" aria-label="Upload video, audio, or image files">
     <b>Drop files here</b>
-    <small>or click to browse · video &amp; audio only<br>(images not supported in v1)</small>
+    <small>or click to browse · video, audio &amp;<br>PNG/JPG logo overlays</small>
   </button>
-  <input type="file" id="file" accept="video/*,audio/*" multiple hidden>
+  <input type="file" id="file" accept="video/*,audio/*,image/*" multiple hidden>
 
   <h4>Library</h4>
   <div id="media" aria-live="polite"></div>
@@ -513,7 +563,7 @@ small,.dim{color:var(--mute)}
 </aside>
 
 <main class="stage" aria-label="Video preview">
-  <div class="frame" id="frame">
+  <div class="frame" id="frame" data-ratio="16:9">
     <div class="clipbg" id="clipbg"></div>
     <div class="stage-empty" id="stageEmpty">
       <b>Timeline is empty</b>
@@ -523,19 +573,22 @@ small,.dim{color:var(--mute)}
     <div class="hold" id="holdBadge">HOLD</div>
     <video id="vid" playsinline muted></video>
     <audio id="aud"></audio>
+    <audio id="musAud" loop></audio>
     <div class="safe" aria-hidden="true"></div>
     <div class="guide guide-v" id="guideV" aria-hidden="true"></div>
     <div class="guide guide-h" id="guideH" aria-hidden="true"></div>
     <div class="drag-coords" id="dragCoords" aria-hidden="true"></div>
+    <div id="imgLayers"></div>
     <div id="layers"></div>
   </div>
   <div class="transport">
     <button type="button" class="play" id="play" aria-label="Play" title="Play / Pause (Space)">▶</button>
     <button type="button" class="step-btn" id="stepBack" aria-label="Previous frame" title="Previous frame (Left arrow)">−1f</button>
     <button type="button" class="step-btn" id="stepFwd" aria-label="Next frame" title="Next frame (Right arrow)">+1f</button>
+    <button type="button" class="step-btn" id="splitBtn" aria-label="Split clip at playhead" title="Split clip at playhead (S)">✂ Split</button>
     <div class="tc-wrap">
       <span class="tc" id="tc">0:00.00</span>
-      <span class="dim">/ 0:15.00</span>
+      <span class="dim" id="durLbl">/ 0:15.00</span>
       <span class="frame-num" id="frameNum">f 0 / 360</span>
     </div>
     <div class="spacer"></div>
@@ -550,7 +603,7 @@ small,.dim{color:var(--mute)}
 
 <aside class="inspector" id="insp" aria-label="Inspector"></aside>
 
-<section class="timeline" id="tl" aria-label="Timeline (15.00 s, 24 fps)">
+<section class="timeline" id="tl" aria-label="Timeline">
   <div class="row">
     <div class="label">Time<small>24 fps</small></div>
     <div class="lane ruler" id="ruler" aria-label="Timeline ruler"></div>
@@ -559,12 +612,16 @@ small,.dim{color:var(--mute)}
     <div class="label">Video<small id="vTotalLbl">15.00 s</small></div>
     <div class="lane vtrack" id="vlane"></div>
   </div>
+  <div class="row" id="imgRow" style="display:none">
+    <div class="label">Logos<small id="iCountLbl">0 layers</small></div>
+    <div class="lane ttrack" id="ilane"></div>
+  </div>
   <div class="row">
     <div class="label">Text<small id="tCountLbl">8 layers</small></div>
     <div class="lane ttrack" id="tlane"></div>
   </div>
   <div class="row">
-    <div class="label">Voice<small id="vPauseLbl">+0.25 s</small></div>
+    <div class="label">Voice<small id="vPauseLbl">+0.25 s</small><button type="button" class="clean-btn" id="voiceCleanBtn" aria-pressed="false" title="Remove mic rumble/hiss & level voice in FFmpeg">Clean OFF</button></div>
     <div class="lane atrack" id="alane">
       <div class="vo-delay" id="voDelay" title="0.25 s voiceover delay"></div>
       <span class="vo-delay-tag" aria-hidden="true">+0.25s</span>
@@ -572,6 +629,10 @@ small,.dim{color:var(--mute)}
       <div class="vo-silences" id="voSilences"></div>
       <span class="vo-status" id="voStatus">voice.mp3 · Not linked</span>
     </div>
+  </div>
+  <div class="row" id="musRow" style="display:none">
+    <div class="label">Music<small id="musVolLbl">-18 dB</small></div>
+    <div class="lane mtrack" id="mlane"></div>
   </div>
   <div class="phd" id="ph" aria-hidden="true"></div>
 </section>
@@ -590,21 +651,22 @@ small,.dim{color:var(--mute)}
 
     <div class="export-mode">
       <div>
-        <b>Draft 640×360 preview run</b>
+        <b>Draft preview run</b>
         <small>Sets preview output name and adds <code>--preview</code> to the CLI command.</small>
       </div>
       <div class="toggle" role="group" aria-label="Export quality">
-        <button type="button" id="expFullBtn" class="on" aria-pressed="true">1080p</button>
-        <button type="button" id="expDraftBtn" aria-pressed="false">Draft 640×360</button>
+        <button type="button" id="expFullBtn" class="on" aria-pressed="true">Full</button>
+        <button type="button" id="expDraftBtn" aria-pressed="false">Draft</button>
       </div>
     </div>
 
     <div class="kv">
       <span>Resolution</span><span id="kvRes">1920 × 1080 (Lanczos)</span>
-      <span>Frame rate</span><span>24 fps (360 frames · 15.00 s)</span>
+      <span>Frame rate</span><span id="kvFps">24 fps (360 frames · 15.00 s)</span>
       <span>Video</span><span>H.264 · CRF 18 · yuv420p</span>
       <span>Audio</span><span>AAC 192 kbps · 48 kHz</span>
-      <span>Voice</span><span>-14 LUFS · -1.5 dB true peak · +0.25 s</span>
+      <span>Voice</span><span id="kvVoice">-14 LUFS · -1.5 dB true peak · +0.25 s</span>
+      <span>Music</span><span id="kvMusic">None</span>
       <span>Container</span><span>+faststart</span>
     </div>
 
@@ -649,7 +711,6 @@ small,.dim{color:var(--mute)}
 /* ==========================================================================
    1. Constants & Initial Blossom Ad State (In-Memory Only)
    ========================================================================== */
-const DUR = 15;
 const FPS = 24;
 const FRAME_DT = 1 / FPS;
 const MIN_SEG = 0.1;
@@ -660,6 +721,16 @@ const SILENCE_MIN_DUR = 0.2;
 const MAX_HISTORY = 100;
 const SEEK_THROTTLE_MS = 80;
 const SNAP_PX = 14;
+const ASPECTS = {
+  '16:9': {w:1920, h:1080, pw:640, ph:360},
+  '9:16': {w:1080, h:1920, pw:360, ph:640},
+  '1:1':  {w:1080, h:1080, pw:480, ph:480}
+};
+
+let DUR = 15; // Dynamic project duration (grows automatically beyond 15 s for any video length)
+let aspect = '16:9';
+let canvasW = 1920;
+let canvasH = 1080;
 
 let nextSegId = 4;
 let SEGS = [
@@ -680,8 +751,13 @@ let texts = [
   {id:8, text:'Call us today',                      x:1290, y:680, size:56,  start:11.1, end:15}
 ];
 
+let nextImgId = 1;
+let images = []; // {id, file, url, x, y, width, start, end, opacity}
+
 let MEDIA = [];
 let VOICE = null; // {name, size, url, dur, peaks, silences}
+let MUSIC = null; // {name, size, url, dur, volumeDb, fadeIn, fadeOut}
+let voiceCleanup = false;
 const PALETTE = ['#e07a5f', '#81b29a', '#f2cc8f', '#9d8df1', '#56cfe1'];
 let paletteIdx = 0;
 
@@ -691,15 +767,17 @@ let rafId = null;
 let lastTs = 0;
 let selected = {type:'text', id:1};
 let scale = 1;
-let draft = false; // Full 1080p default so default Blossom export matches PRD verbatim
+let draft = false; // Full quality default so default Blossom export matches PRD verbatim
 let exportAnyway = false;
 let voiceCleared = false;
 
 const $ = s => document.querySelector(s);
 const frame = $('#frame');
 const layers = $('#layers');
+const imgLayers = $('#imgLayers');
 const vid = $('#vid');
 const aud = $('#aud');
+const musAud = $('#musAud');
 
 const round2 = v => Math.round(v * 100) / 100;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -709,7 +787,7 @@ const fmt = s => {
   const r = safe - m * 60;
   return `${m}:${r.toFixed(2).padStart(5, '0')}`;
 };
-const pct = s => (s / DUR * 100) + '%';
+const pct = s => (DUR > 0 ? (s / DUR * 100) : 0) + '%';
 const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
 function toast(msg){
@@ -729,21 +807,27 @@ const redoStack = [];
 function takeSnapshot(){
   return {
     projName: $('#projName').value,
+    aspect,
     nextSegId,
     nextTextId,
+    nextImgId,
     segs: SEGS.map(s => ({...s, src:[s.src[0], s.src[1]], tl:[s.tl[0], s.tl[1]]})),
     texts: texts.map(x => ({...x})),
+    images: images.map(im => ({...im})),
     voice: VOICE,
     voiceCleared,
+    voiceCleanup,
+    music: MUSIC ? {...MUSIC} : null,
     selected: selected ? {...selected} : null
   };
 }
 
 function snapshotsEqual(a, b){
   if(!a || !b) return false;
-  if(a.projName !== b.projName) return false;
+  if(a.projName !== b.projName || a.aspect !== b.aspect || a.voiceCleanup !== b.voiceCleanup) return false;
   if((a.voice && a.voice.url) !== (b.voice && b.voice.url)) return false;
-  if(a.segs.length !== b.segs.length || a.texts.length !== b.texts.length) return false;
+  if(JSON.stringify(a.music) !== JSON.stringify(b.music)) return false;
+  if(a.segs.length !== b.segs.length || a.texts.length !== b.texts.length || (a.images?.length || 0) !== (b.images?.length || 0)) return false;
   for(let i = 0; i < a.segs.length; i++){
     const s1 = a.segs[i], s2 = b.segs[i];
     if(s1.id !== s2.id || s1.name !== s2.name || s1.linked !== s2.linked || s1.hold !== s2.hold ||
@@ -755,6 +839,11 @@ function snapshotsEqual(a, b){
     const x1 = a.texts[i], x2 = b.texts[i];
     if(x1.id !== x2.id || x1.text !== x2.text || x1.x !== x2.x || x1.y !== x2.y ||
        x1.size !== x2.size || x1.start !== x2.start || x1.end !== x2.end) return false;
+  }
+  for(let i = 0; i < (a.images?.length || 0); i++){
+    const m1 = a.images[i], m2 = b.images[i];
+    if(m1.id !== m2.id || m1.file !== m2.file || m1.x !== m2.x || m1.y !== m2.y ||
+       m1.width !== m2.width || m1.start !== m2.start || m1.end !== m2.end || m1.opacity !== m2.opacity) return false;
   }
   return true;
 }
@@ -770,19 +859,29 @@ function pushUndoSnapshot(snap){
 
 function restoreSnapshot(snap){
   $('#projName').value = snap.projName;
+  applyAspectUI(snap.aspect || '16:9');
   nextSegId = snap.nextSegId;
   nextTextId = snap.nextTextId;
+  nextImgId = snap.nextImgId || 1;
   SEGS = snap.segs.map(s => ({...s, src:[s.src[0], s.src[1]], tl:[s.tl[0], s.tl[1]]}));
   texts = snap.texts.map(x => ({...x}));
+  images = (snap.images || []).map(im => ({...im}));
   VOICE = snap.voice;
   voiceCleared = !!snap.voiceCleared;
+  voiceCleanup = !!snap.voiceCleanup;
+  MUSIC = snap.music ? {...snap.music} : null;
   if(VOICE){ aud.src = VOICE.url; } else { aud.removeAttribute('src'); }
+  if(MUSIC){ musAud.src = MUSIC.url; musAud.volume = dbToGain(MUSIC.volumeDb); } else { musAud.removeAttribute('src'); }
   selected = snap.selected ? {...snap.selected} : null;
   if(selected){
     if(selected.type === 'text' && !texts.some(x => x.id === selected.id)) selected = null;
     if(selected.type === 'seg' && !SEGS.some(s => s.id === selected.id)) selected = null;
+    if(selected.type === 'img' && !images.some(im => im.id === selected.id)) selected = null;
   }
+  updateVoiceCleanUI();
+  renderMusicTrack();
   relayout();
+  syncTimelineDuration();
   renderVoiceTrack();
   refreshAll({forceSeek:true});
   updateHistoryButtons();
@@ -814,8 +913,10 @@ function updateHistoryButtons(){
 }
 
 /* ==========================================================================
-   3. Timeline Layout & Centralized Refresh
+   3. Dynamic Duration, Aspect Ratio, Timeline Layout & Centralized Refresh
    ========================================================================== */
+function dbToGain(db){ return clamp(Math.pow(10, db / 20), 0, 1); }
+
 function segSrcLen(s){ return Math.max(MIN_SEG, round2(s.src[1] - s.src[0])); }
 
 function segTlLen(s){
@@ -847,19 +948,76 @@ function totalTimelineDur(){
   return SEGS.length ? SEGS[SEGS.length - 1].tl[1] : 0;
 }
 
+function syncTimelineDuration(){
+  const maxSeg = totalTimelineDur();
+  const maxTxt = texts.reduce((m, x) => Math.max(m, x.end), 0);
+  const maxImg = images.reduce((m, im) => Math.max(m, im.end), 0);
+  const contentMax = Math.max(maxSeg, maxTxt, maxImg);
+  const nextDur = contentMax > 15 ? round2(contentMax) : 15;
+  const changed = Math.abs(nextDur - DUR) > 1e-3;
+  DUR = nextDur;
+  $('#durLbl').textContent = `/ ${fmt(DUR)}`;
+  if(t > DUR) t = DUR;
+  if(changed){
+    buildRuler();
+    renderVoiceTrack();
+  }
+}
+
+function applyAspectUI(ratio){
+  if(!ASPECTS[ratio]) ratio = '16:9';
+  aspect = ratio;
+  canvasW = ASPECTS[ratio].w;
+  canvasH = ASPECTS[ratio].h;
+  frame.dataset.ratio = ratio;
+  document.querySelectorAll('.ratio-btn').forEach(b => {
+    const on = b.dataset.ratio === ratio;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  layoutScale();
+  setDraftMode(draft);
+}
+
+function setAspectRatio(ratio){
+  if(!ASPECTS[ratio] || ratio === aspect) return;
+  const snap = takeSnapshot();
+  const oldW = canvasW, oldH = canvasH;
+  applyAspectUI(ratio);
+  // Proportionally remap text and image overlay coordinates to the new canvas
+  const rx = canvasW / oldW, ry = canvasH / oldH;
+  texts.forEach(it => {
+    it.x = clamp(Math.round(it.x * rx), 0, canvasW);
+    it.y = clamp(Math.round(it.y * ry), 0, canvasH);
+  });
+  images.forEach(im => {
+    im.x = clamp(Math.round(im.x * rx), 0, canvasW);
+    im.y = clamp(Math.round(im.y * ry), 0, canvasH);
+  });
+  pushUndoSnapshot(snap);
+  refreshAll({forceSeek:false});
+  toast(`Aspect ratio: ${ratio} (${canvasW}×${canvasH})`);
+}
+
 function findSegById(id){ return SEGS.find(s => s.id === id) || null; }
 function findSegIdxById(id){ return SEGS.findIndex(s => s.id === id); }
 function findTextById(id){ return texts.find(x => x.id === id) || null; }
+function findImgById(id){ return images.find(im => im.id === id) || null; }
 
 function refreshAll({rebuildLayers = true, rebuildVideo = true, rebuildTextLane = true, rebuildInspector = true, rebuildMedia = false, forceSeek = false} = {}){
   relayout();
+  syncTimelineDuration();
   $('#vTotalLbl').textContent = `${totalTimelineDur().toFixed(2)} s`;
   $('#tCountLbl').textContent = `${texts.length} ${texts.length === 1 ? 'layer' : 'layers'}`;
-  if(rebuildLayers) buildLayers(); else positionLayers();
+  $('#iCountLbl').textContent = `${images.length} ${images.length === 1 ? 'layer' : 'layers'}`;
+  $('#imgRow').style.display = images.length ? 'flex' : 'none';
+  if(rebuildLayers){ buildLayers(); buildImgLayers(); } else { positionLayers(); positionImgLayers(); }
   if(rebuildVideo) buildVideo();
-  if(rebuildTextLane) renderTextLane();
+  if(rebuildTextLane){ renderTextLane(); renderImgLane(); }
   if(rebuildInspector) renderInspector();
   if(rebuildMedia) renderMedia();
+  updateVoiceCleanUI();
+  renderMusicTrack();
   updateHistoryButtons();
   updatePlayback({forceSeek});
   if($('#modal').classList.contains('on')) updateExportModal();
@@ -869,7 +1027,145 @@ function refreshAll({rebuildLayers = true, rebuildVideo = true, rebuildTextLane 
    4. Preview, Text Layers, Alignment Guides & Resize Handles
    ========================================================================== */
 function layoutScale(){
-  scale = (frame.clientWidth || 960) / 1920;
+  scale = (frame.clientWidth || 640) / canvasW;
+}
+
+function buildImgLayers(){
+  imgLayers.innerHTML = '';
+  images.forEach(im => {
+    const el = document.createElement('div');
+    el.className = 'img-layer';
+    el.dataset.id = im.id;
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('aria-label', `Image overlay: ${im.file}`);
+
+    const img = document.createElement('img');
+    img.src = im.url || '';
+    img.alt = im.file;
+    el.appendChild(img);
+
+    const handle = document.createElement('span');
+    handle.className = 'layer-resize';
+    handle.title = 'Drag to resize image';
+    handle.addEventListener('pointerdown', e => startImgResize(e, im.id));
+    el.appendChild(handle);
+
+    el.addEventListener('pointerdown', e => {
+      if(e.target.closest('.layer-resize')) return;
+      startImgDrag(e, im.id);
+    });
+    el.addEventListener('keydown', e => {
+      if(e.key === 'Enter' || e.key === ' '){
+        e.preventDefault();
+        selectItem({type:'img', id:im.id});
+      }
+    });
+    imgLayers.appendChild(el);
+  });
+  positionImgLayers();
+}
+
+function positionImgLayers(){
+  images.forEach(im => {
+    const el = imgLayers.querySelector(`[data-id="${im.id}"]`);
+    if(!el) return;
+    el.style.left = (im.x * scale) + 'px';
+    el.style.top = (im.y * scale) + 'px';
+    el.style.width = (im.width * scale) + 'px';
+    el.classList.toggle('sel', !!selected && selected.type === 'img' && selected.id === im.id);
+  });
+}
+
+let imgDrag = null;
+function startImgDrag(e, id){
+  e.preventDefault();
+  e.stopPropagation();
+  selectItem({type:'img', id});
+  const im = findImgById(id);
+  if(!im) return;
+  imgDrag = {id, sx:e.clientX, sy:e.clientY, ox:im.x, oy:im.y, snap:takeSnapshot(), moved:false};
+  window.addEventListener('pointermove', moveImgDrag);
+  window.addEventListener('pointerup', endImgDrag, {once:true});
+}
+
+function moveImgDrag(e){
+  if(!imgDrag) return;
+  const im = findImgById(imgDrag.id);
+  if(!im) return;
+  let nx = clamp(Math.round(imgDrag.ox + (e.clientX - imgDrag.sx) / scale), 0, canvasW);
+  let ny = clamp(Math.round(imgDrag.oy + (e.clientY - imgDrag.sy) / scale), 0, canvasH);
+  const cx = Math.round(canvasW / 2), cy = Math.round(canvasH / 2);
+  const nearCX = Math.abs(nx - cx) <= SNAP_PX;
+  const nearCY = Math.abs(ny - cy) <= SNAP_PX;
+  if(nearCX) nx = cx;
+  if(nearCY) ny = cy;
+  $('#guideV').classList.toggle('on', nearCX);
+  $('#guideH').classList.toggle('on', nearCY);
+  const coords = $('#dragCoords');
+  coords.textContent = `Logo X ${nx} · Y ${ny}`;
+  coords.classList.add('on');
+  if(im.x !== nx || im.y !== ny){
+    im.x = nx; im.y = ny;
+    imgDrag.moved = true;
+    positionImgLayers();
+    const ix = $('#i-x'), iy = $('#i-y');
+    if(ix) ix.value = im.x;
+    if(iy) iy.value = im.y;
+  }
+}
+
+function endImgDrag(){
+  window.removeEventListener('pointermove', moveImgDrag);
+  $('#guideV').classList.remove('on');
+  $('#guideH').classList.remove('on');
+  $('#dragCoords').classList.remove('on');
+  if(imgDrag && imgDrag.moved){
+    pushUndoSnapshot(imgDrag.snap);
+    renderInspector();
+  }
+  imgDrag = null;
+}
+
+let imgResize = null;
+function startImgResize(e, id){
+  e.preventDefault();
+  e.stopPropagation();
+  selectItem({type:'img', id});
+  const im = findImgById(id);
+  if(!im) return;
+  imgResize = {id, sx:e.clientX, sy:e.clientY, ow:im.width, snap:takeSnapshot(), moved:false};
+  window.addEventListener('pointermove', moveImgResize);
+  window.addEventListener('pointerup', endImgResize, {once:true});
+}
+
+function moveImgResize(e){
+  if(!imgResize) return;
+  const im = findImgById(imgResize.id);
+  if(!im) return;
+  const delta = ((e.clientX - imgResize.sx) + (e.clientY - imgResize.sy)) / scale;
+  const nw = clamp(Math.round(imgResize.ow + delta), 40, canvasW);
+  if(nw !== im.width){
+    im.width = nw;
+    imgResize.moved = true;
+    positionImgLayers();
+    const iw = $('#i-w'), iwr = $('#i-w-range');
+    if(iw) iw.value = im.width;
+    if(iwr) iwr.value = clamp(im.width, 40, canvasW);
+  }
+  const coords = $('#dragCoords');
+  coords.textContent = `Width ${im.width} px`;
+  coords.classList.add('on');
+}
+
+function endImgResize(){
+  window.removeEventListener('pointermove', moveImgResize);
+  $('#dragCoords').classList.remove('on');
+  if(imgResize && imgResize.moved){
+    pushUndoSnapshot(imgResize.snap);
+    renderInspector();
+  }
+  imgResize = null;
 }
 
 function buildLayers(){
@@ -941,7 +1237,7 @@ function segAt(time){
   return 0;
 }
 
-/* Text drag with centre alignment guides (960, 540) */
+/* Text drag with centre alignment guides */
 let textDrag = null;
 function startTextDrag(e, id){
   e.preventDefault();
@@ -959,13 +1255,14 @@ function moveTextDrag(e){
   if(!it) return;
   let nx = Math.round(textDrag.ox + (e.clientX - textDrag.sx) / scale);
   let ny = Math.round(textDrag.oy + (e.clientY - textDrag.sy) / scale);
-  nx = clamp(nx, 0, 1920);
-  ny = clamp(ny, 0, 1080);
+  nx = clamp(nx, 0, canvasW);
+  ny = clamp(ny, 0, canvasH);
 
-  const nearCX = Math.abs(nx - 960) <= SNAP_PX;
-  const nearCY = Math.abs(ny - 540) <= SNAP_PX;
-  if(nearCX) nx = 960;
-  if(nearCY) ny = 540;
+  const cx = Math.round(canvasW / 2), cy = Math.round(canvasH / 2);
+  const nearCX = Math.abs(nx - cx) <= SNAP_PX;
+  const nearCY = Math.abs(ny - cy) <= SNAP_PX;
+  if(nearCX) nx = cx;
+  if(nearCY) ny = cy;
 
   $('#guideV').classList.toggle('on', nearCX);
   $('#guideH').classList.toggle('on', nearCY);
@@ -1051,9 +1348,10 @@ let lastSyncedHolding = null;
 function updatePlayback({forceSeek = false} = {}){
   t = clamp(t, 0, DUR);
   $('#tc').textContent = fmt(t);
-  const frameIdx = Math.min(DUR * FPS, Math.round(t * FPS));
-  $('#frameNum').textContent = `f ${frameIdx} / ${DUR * FPS}`;
-  const p = t / DUR;
+  const totalFrames = Math.round(DUR * FPS);
+  const frameIdx = Math.min(totalFrames, Math.round(t * FPS));
+  $('#frameNum').textContent = `f ${frameIdx} / ${totalFrames}`;
+  const p = DUR > 0 ? (t / DUR) : 0;
   $('#tl').style.setProperty('--p', p);
 
   const stageEmpty = $('#stageEmpty');
@@ -1086,6 +1384,13 @@ function updatePlayback({forceSeek = false} = {}){
     }
   }
 
+  imgLayers.querySelectorAll('.img-layer').forEach(el => {
+    const im = findImgById(Number(el.dataset.id));
+    const op = opacityAt(im, t) * (im ? im.opacity : 1);
+    el.style.opacity = op;
+    el.style.visibility = op > 0 ? 'visible' : 'hidden';
+  });
+
   layers.querySelectorAll('.layer').forEach(el => {
     const it = findTextById(Number(el.dataset.id));
     const op = opacityAt(it, t);
@@ -1110,6 +1415,12 @@ function applyMediaSeek(seg, target, holding){
       try{ aud.currentTime = Math.min(aud.duration || want, want); }catch(_){}
     }
   }
+  if(MUSIC && musAud.readyState > 0 && musAud.duration > 0){
+    const mwant = t % musAud.duration;
+    if(!musAud.seeking && Math.abs(musAud.currentTime - mwant) > 0.08){
+      try{ musAud.currentTime = mwant; }catch(_){}
+    }
+  }
 }
 
 function applyVideoFraming(seg){
@@ -1120,10 +1431,10 @@ function applyVideoFraming(seg){
   const zoom = seg.zoom ?? 1;
   const panX = seg.panX ?? 0;
   const panY = seg.panY ?? 0;
-  const natW = vid.videoWidth || 16;
-  const natH = vid.videoHeight || 9;
+  const natW = vid.videoWidth || canvasW;
+  const natH = vid.videoHeight || canvasH;
   const natRatio = natW / natH;
-  const boxRatio = 16 / 9;
+  const boxRatio = canvasW / canvasH;
   let baseW, baseH;
   if(natRatio >= boxRatio){
     baseH = 100 * zoom;
@@ -1144,7 +1455,7 @@ function applyVideoFraming(seg){
 /* Drag video directly inside the preview frame (CapCut-style canvas pan) */
 let vidPanDrag = null;
 function startVideoPan(e){
-  if(e.target.closest('.layer, .layer-resize')) return;
+  if(e.target.closest('.layer, .img-layer, .layer-resize')) return;
   const idx = segAt(t);
   if(idx < 0 || !SEGS[idx]) return;
   const seg = SEGS[idx];
@@ -1152,16 +1463,16 @@ function startVideoPan(e){
   e.preventDefault();
   selectItem({type:'seg', id:seg.id});
   const zoom = seg.zoom ?? 1;
-  const natW = vid.videoWidth || 16;
-  const natH = vid.videoHeight || 9;
+  const natW = vid.videoWidth || canvasW;
+  const natH = vid.videoHeight || canvasH;
   const natRatio = natW / natH;
-  const boxRatio = 16 / 9;
+  const boxRatio = canvasW / canvasH;
   const baseW = natRatio >= boxRatio ? 100 * zoom * (natRatio / boxRatio) : 100 * zoom;
   const baseH = natRatio >= boxRatio ? 100 * zoom : 100 * zoom * (boxRatio / natRatio);
   const exWPx = ((baseW - 100) / 100) * (frame.clientWidth || 1);
   const exHPx = ((baseH - 100) / 100) * (frame.clientHeight || 1);
   if(exWPx < 2 && exHPx < 2){
-    toast('Increase Zoom above 100% in the Inspector to pan a 16:9 video');
+    toast('Increase Zoom above 100% in the Inspector to pan');
     return;
   }
   frame.classList.add('panning');
@@ -1292,6 +1603,22 @@ function syncMedia(seg, srcT, holding, forceSeek){
       if(aud.paused) aud.play().catch(() => {});
     }
   }
+  if(MUSIC){
+    musAud.volume = dbToGain(MUSIC.volumeDb);
+    if(!playing || scrubbing){
+      if(!musAud.paused) musAud.pause();
+    } else {
+      if(musAud.readyState > 0 && musAud.duration > 0 && !musAud.seeking){
+        const mwant = t % musAud.duration;
+        if(Math.abs(musAud.currentTime - mwant) > 0.4){
+          try{ musAud.currentTime = mwant; }catch(_){}
+        }
+      }
+      if(musAud.paused) musAud.play().catch(() => {});
+    }
+  } else if(!musAud.paused){
+    musAud.pause();
+  }
 }
 
 function playbackLoop(ts){
@@ -1335,17 +1662,28 @@ function stepTime(delta){
 function buildRuler(){
   const r = $('#ruler');
   r.innerHTML = '';
-  for(let s = 0; s <= DUR; s++){
+  const totalSec = Math.ceil(DUR);
+  const majorStep = totalSec <= 20 ? 3 : totalSec <= 60 ? 5 : totalSec <= 180 ? 15 : 30;
+  const minorStep = totalSec <= 30 ? 1 : totalSec <= 120 ? 5 : 10;
+  for(let s = 0; s <= totalSec; s += minorStep){
+    if(s > DUR + 1e-3) break;
     const tick = document.createElement('i');
     tick.style.left = pct(s);
-    if(s % 3 === 0 || s === DUR) tick.className = 'major';
+    const isMajor = (s % majorStep === 0) || Math.abs(s - DUR) < 0.05;
+    if(isMajor) tick.className = 'major';
     r.appendChild(tick);
-    if(s % 3 === 0 || s === DUR){
+    if(isMajor){
       const sp = document.createElement('span');
       sp.style.left = pct(s);
       sp.textContent = s + 's';
       r.appendChild(sp);
     }
+  }
+  if(Math.abs(totalSec - DUR) > 0.05 || totalSec % majorStep !== 0){
+    const spEnd = document.createElement('span');
+    spEnd.style.left = '100%';
+    spEnd.textContent = (DUR % 1 === 0 ? DUR.toFixed(0) : DUR.toFixed(1)) + 's';
+    r.appendChild(spEnd);
   }
 }
 
@@ -1370,6 +1708,18 @@ function buildVideo(){
     b.setAttribute('role', 'button');
     b.setAttribute('tabindex', '0');
     b.setAttribute('aria-label', `Clip ${idx + 1}: ${s.name}, ${s.tl[0].toFixed(2)} to ${s.tl[1].toFixed(2)} seconds, ${s.linked ? 'linked' : 'not linked'}`);
+
+    // Real FFmpeg filmstrip thumbnails inside linked video blocks (when Python connected)
+    if(PY.connected && s.linked && !trimDrag){
+      const activePct = (srcLen / segLen) * 100;
+      const count = clamp(Math.round((segLen / DUR) * 10), 2, 10);
+      const strip = document.createElement('div');
+      strip.className = 'block-strip';
+      strip.style.width = activePct + '%';
+      const stripUrl = `/api/filmstrip/${encodeURIComponent(s.name)}?start=${s.src[0].toFixed(2)}&end=${s.src[1].toFixed(2)}&count=${count}`;
+      strip.style.backgroundImage = `url("${stripUrl}")`;
+      b.appendChild(strip);
+    }
 
     if(s.hold && holdDur > 0.005){
       const holdPct = (holdDur / segLen) * 100;
@@ -1432,6 +1782,64 @@ function buildVideo(){
   v.appendChild(marker);
 }
 
+/* Split video clip at current playhead position */
+function splitAtPlayhead(){
+  if(!SEGS.length){
+    toast('No clips on the timeline to split');
+    return;
+  }
+  const idx = segAt(t);
+  const seg = SEGS[idx];
+  if(!seg || t <= seg.tl[0] + MIN_SEG || t >= seg.tl[1] - MIN_SEG){
+    toast('Move playhead inside a clip (away from edges) to split');
+    return;
+  }
+  if(playing) setPlaying(false);
+  const snap = takeSnapshot();
+  const local = round2(t - seg.tl[0]);
+  const srcLen = segSrcLen(seg);
+  const origTlLen = segTlLen(seg);
+  const rightLen = round2(origTlLen - local);
+  const newId = nextSegId++;
+
+  let rightSeg;
+  if(!seg.hold || local < srcLen - MIN_SEG){
+    const cutSrc = round2(seg.src[0] + local);
+    rightSeg = {
+      ...seg,
+      id: newId,
+      label: 'Split cut',
+      src: [cutSrc, seg.src[1]],
+      tl: [t, seg.tl[1]],
+      hold: seg.hold,
+      holdTo: seg.hold ? rightLen : null
+    };
+    seg.src = [seg.src[0], cutSrc];
+    seg.hold = false;
+    seg.holdTo = null;
+  } else {
+    // Split inside frozen hold region
+    rightSeg = {
+      ...seg,
+      id: newId,
+      label: 'Held split',
+      src: [round2(Math.max(seg.src[0], seg.src[1] - MIN_SEG)), seg.src[1]],
+      tl: [t, seg.tl[1]],
+      hold: true,
+      holdTo: Math.max(MIN_SEG, rightLen)
+    };
+    seg.hold = true;
+    seg.holdTo = Math.max(srcLen, local);
+  }
+
+  SEGS.splice(idx + 1, 0, rightSeg);
+  relayout();
+  pushUndoSnapshot(snap);
+  selected = {type:'seg', id:newId};
+  refreshAll({forceSeek:true});
+  toast(`Split "${seg.name}" at ${t.toFixed(2)} s`);
+}
+
 /* CapCut-style drag video clips on timeline to reorder */
 let segDrag = null;
 function startSegReorderDrag(e, segId, blockEl){
@@ -1463,7 +1871,6 @@ function moveSegReorderDrag(e){
     segDrag.blockEl.classList.add('dragging');
   }
   const relT = clamp(((e.clientX - segDrag.laneRect.left) / (segDrag.laneRect.width || 1)) * DUR, 0, DUR);
-  // Find nearest slot boundary across SEGS
   const slots = [0];
   SEGS.forEach(s => slots.push(s.tl[1]));
   let bestSlot = 0;
@@ -1520,7 +1927,7 @@ function moveSegOrder(segId, targetIdx){
   toast(`Moved "${moved.name}" to position ${clamped + 1}`);
 }
 
-/* Trim handle dragging */
+/* Trim handle dragging (supports any video length, clamped to real fileDur when known) */
 let trimDrag = null;
 
 function showTrimTip(x, y, text){
@@ -1540,8 +1947,6 @@ function startTrimDrag(e, segId, mode, handleEl){
   const seg = findSegById(segId);
   if(!seg) return;
   const laneRect = $('#vlane').getBoundingClientRect();
-  const otherDur = round2(totalTimelineDur() - segTlLen(seg));
-  const maxSegRoom = Math.max(MIN_SEG, round2(DUR - otherDur));
 
   handleEl.classList.add('active');
   scrubbing = true;
@@ -1551,11 +1956,11 @@ function startTrimDrag(e, segId, mode, handleEl){
     handleEl,
     startX: e.clientX,
     laneWidth: laneRect.width || 1,
+    origDur: DUR,
     origIn: seg.src[0],
     origOut: seg.src[1],
     origHoldTo: seg.holdTo,
     origTlLen: segTlLen(seg),
-    maxSegRoom,
     snap: takeSnapshot(),
     changed: false
   };
@@ -1567,19 +1972,16 @@ function moveTrimDrag(e){
   if(!trimDrag) return;
   const seg = findSegById(trimDrag.segId);
   if(!seg) return;
-  const dt = ((e.clientX - trimDrag.startX) / trimDrag.laneWidth) * DUR;
+  const dt = ((e.clientX - trimDrag.startX) / trimDrag.laneWidth) * trimDrag.origDur;
   const rect = trimDrag.handleEl.getBoundingClientRect();
   let tipText = '';
   let previewTime = t;
 
   if(trimDrag.mode === 'left'){
-    // Adjust source in; clamp >= 0, <= srcOut - MIN_SEG, and total timeline <= 15s
-    const minInByRoom = seg.hold ? 0 : Math.max(0, round2(trimDrag.origOut - trimDrag.maxSegRoom));
     const maxIn = round2(trimDrag.origOut - MIN_SEG);
-    const nextIn = round2(clamp(trimDrag.origIn + dt, minInByRoom, maxIn));
+    const nextIn = round2(clamp(trimDrag.origIn + dt, 0, maxIn));
     if(nextIn !== seg.src[0]){
       seg.src[0] = nextIn;
-      // If held, keep holdTo >= new srcLen so hold region recalculates automatically
       if(seg.hold && seg.holdTo !== null){
         const newSrcLen = segSrcLen(seg);
         if(seg.holdTo < newSrcLen) seg.holdTo = newSrcLen;
@@ -1587,15 +1989,14 @@ function moveTrimDrag(e){
       trimDrag.changed = true;
     }
     relayout();
+    syncTimelineDuration();
     const len = segTlLen(seg);
     const holdD = seg.hold ? round2(len - segSrcLen(seg)) : 0;
     tipText = `In ${seg.src[0].toFixed(2)} s · Len ${len.toFixed(2)} s` + (seg.hold ? ` (Hold ${holdD.toFixed(2)} s)` : '');
     previewTime = seg.tl[0];
   } else if(trimDrag.mode === 'right'){
     if(seg.hold){
-      // Right handle on a held clip adjusts holdTo (total segment length); if dragged below srcLen, also trims srcOut
-      const maxHold = trimDrag.maxSegRoom;
-      const desiredLen = round2(clamp(trimDrag.origTlLen + dt, MIN_SEG, maxHold));
+      const desiredLen = round2(Math.max(MIN_SEG, trimDrag.origTlLen + dt));
       const origSrcLen = round2(trimDrag.origOut - trimDrag.origIn);
       if(desiredLen < origSrcLen){
         seg.src[1] = round2(clamp(trimDrag.origIn + desiredLen, trimDrag.origIn + MIN_SEG, seg.fileDur ?? Infinity));
@@ -1606,26 +2007,25 @@ function moveTrimDrag(e){
       }
       trimDrag.changed = true;
       relayout();
+      syncTimelineDuration();
       const holdD = round2(seg.holdTo - segSrcLen(seg));
       tipText = `Hold to ${seg.holdTo.toFixed(2)} s · Freeze ${holdD.toFixed(2)} s · End ${seg.tl[1].toFixed(2)} s`;
       previewTime = seg.tl[1] - 0.01;
     } else {
-      const maxOutByFile = seg.fileDur !== null ? seg.fileDur : Infinity;
-      const maxOutByRoom = round2(trimDrag.origIn + trimDrag.maxSegRoom);
-      const maxOut = Math.min(maxOutByFile, maxOutByRoom);
-      const nextOut = round2(clamp(trimDrag.origOut + dt, trimDrag.origIn + MIN_SEG, maxOut));
+      const maxOutByFile = seg.fileDur !== null ? seg.fileDur : 600;
+      const nextOut = round2(clamp(trimDrag.origOut + dt, trimDrag.origIn + MIN_SEG, maxOutByFile));
       if(nextOut !== seg.src[1]){
         seg.src[1] = nextOut;
         trimDrag.changed = true;
       }
       relayout();
+      syncTimelineDuration();
       const len = segTlLen(seg);
       tipText = `Out ${seg.src[1].toFixed(2)} s · Cut ${seg.tl[1].toFixed(2)} s · Len ${len.toFixed(2)} s`;
       previewTime = Math.max(seg.tl[0], seg.tl[1] - FRAME_DT);
     }
   } else if(trimDrag.mode === 'hold-src-out'){
-    // Adjust source out inside a held clip, recalculating the hold freeze region
-    const maxOutByFile = seg.fileDur !== null ? seg.fileDur : Infinity;
+    const maxOutByFile = seg.fileDur !== null ? seg.fileDur : 600;
     const maxOutByHold = round2(seg.src[0] + (seg.holdTo ?? trimDrag.origTlLen));
     const maxOut = Math.min(maxOutByFile, maxOutByHold);
     const nextOut = round2(clamp(trimDrag.origOut + dt, seg.src[0] + MIN_SEG, maxOut));
@@ -1754,6 +2154,161 @@ function endTextBarDrag(){
     pushUndoSnapshot(snap);
     refreshAll({rebuildLayers:false, rebuildVideo:false, forceSeek:false});
   }
+}
+
+/* Image / Logo overlay timeline lane (draggable horizontally) */
+function renderImgLane(){
+  const lane = $('#ilane');
+  if(!lane) return;
+  lane.innerHTML = '';
+  if(!images.length){ lane.style.height = '0px'; return; }
+  const sorted = [...images].sort((a, b) => a.start - b.start || a.id - b.id);
+  const lanes = [];
+  const map = {};
+  sorted.forEach(im => {
+    let l = lanes.findIndex(end => end <= im.start + 1e-6);
+    if(l === -1){ lanes.push(im.end); l = lanes.length - 1; } else { lanes[l] = im.end; }
+    map[im.id] = l;
+  });
+  lane.style.height = (Math.max(1, lanes.length) * 26 + 4) + 'px';
+  images.forEach(im => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ibar' + (selected && selected.type === 'img' && selected.id === im.id ? ' sel' : '');
+    b.style.left = pct(im.start);
+    b.style.width = pct(Math.max(0.2, im.end - im.start));
+    b.style.top = (map[im.id] * 26) + 'px';
+    b.textContent = `🖼 ${im.file}`;
+    b.setAttribute('aria-label', `Image overlay: ${im.file}, ${im.start.toFixed(2)} to ${im.end.toFixed(2)} seconds`);
+    b.addEventListener('pointerdown', e => startImgBarDrag(e, im.id, b));
+    lane.appendChild(b);
+  });
+}
+
+let ibarDrag = null;
+function startImgBarDrag(e, id, el){
+  if(e.button !== 0 && e.pointerType === 'mouse') return;
+  const im = findImgById(id);
+  if(!im) return;
+  const laneRect = $('#ilane').getBoundingClientRect();
+  ibarDrag = {id, el, startX:e.clientX, laneRect, origStart:im.start, dur:round2(im.end - im.start), snap:takeSnapshot(), active:false, changed:false};
+  window.addEventListener('pointermove', moveImgBarDrag);
+  window.addEventListener('pointerup', endImgBarDrag, {once:true});
+}
+
+function moveImgBarDrag(e){
+  if(!ibarDrag) return;
+  const dx = e.clientX - ibarDrag.startX;
+  if(!ibarDrag.active){
+    if(Math.abs(dx) < 5) return;
+    ibarDrag.active = true;
+    selectItem({type:'img', id:ibarDrag.id});
+    ibarDrag.el.classList.add('dragging');
+  }
+  const im = findImgById(ibarDrag.id);
+  if(!im) return;
+  const dt = (dx / (ibarDrag.laneRect.width || 1)) * DUR;
+  const ns = round2(clamp(ibarDrag.origStart + dt, 0, Math.max(0, DUR - ibarDrag.dur)));
+  const ne = round2(ns + ibarDrag.dur);
+  if(ns !== im.start || ne !== im.end){
+    im.start = ns; im.end = ne;
+    ibarDrag.changed = true;
+    ibarDrag.el.style.left = pct(im.start);
+    updatePlayback({forceSeek:false});
+  }
+  showTrimTip(e.clientX, ibarDrag.laneRect.top, `${im.start.toFixed(2)}–${im.end.toFixed(2)} s`);
+}
+
+function endImgBarDrag(){
+  window.removeEventListener('pointermove', moveImgBarDrag);
+  hideTrimTip();
+  if(!ibarDrag) return;
+  const {id, el, snap, active, changed} = ibarDrag;
+  el.classList.remove('dragging');
+  ibarDrag = null;
+  if(!active){ selectItem({type:'img', id}); return; }
+  if(changed){
+    pushUndoSnapshot(snap);
+    refreshAll({rebuildLayers:false, rebuildVideo:false, forceSeek:false});
+  }
+}
+
+/* Voice cleanup toggle & Background music track */
+function updateVoiceCleanUI(){
+  const btn = $('#voiceCleanBtn');
+  if(!btn) return;
+  btn.classList.toggle('on', voiceCleanup);
+  btn.setAttribute('aria-pressed', String(voiceCleanup));
+  btn.textContent = voiceCleanup ? 'Clean ON' : 'Clean OFF';
+}
+
+function toggleVoiceCleanup(){
+  const snap = takeSnapshot();
+  voiceCleanup = !voiceCleanup;
+  pushUndoSnapshot(snap);
+  updateVoiceCleanUI();
+  if($('#modal').classList.contains('on')) updateExportModal();
+  toast(voiceCleanup ? 'Voice cleanup ON (noise & rumble filter)' : 'Voice cleanup OFF');
+}
+
+function setMusic(m){
+  const snap = takeSnapshot();
+  MUSIC = {name: m.name, size: m.size, url: m.url, dur: m.dur, volumeDb: -18, fadeIn: 0.5, fadeOut: 1.5};
+  musAud.src = m.url;
+  musAud.volume = dbToGain(MUSIC.volumeDb);
+  pushUndoSnapshot(snap);
+  renderMusicTrack();
+  refreshAll({rebuildLayers:false, rebuildVideo:false, rebuildTextLane:false, rebuildInspector:false, forceSeek:true});
+  toast(`Background music: ${m.name} (${MUSIC.volumeDb} dB)`);
+}
+
+function clearMusic(){
+  if(!MUSIC) return;
+  const snap = takeSnapshot();
+  MUSIC = null;
+  musAud.pause();
+  musAud.removeAttribute('src');
+  pushUndoSnapshot(snap);
+  renderMusicTrack();
+  if($('#modal').classList.contains('on')) updateExportModal();
+  toast('Removed background music');
+}
+
+function renderMusicTrack(){
+  const row = $('#musRow');
+  const lane = $('#mlane');
+  const lbl = $('#musVolLbl');
+  if(!row || !lane) return;
+  if(!MUSIC){
+    row.style.display = 'none';
+    lane.innerHTML = '';
+    return;
+  }
+  row.style.display = 'flex';
+  lbl.textContent = `${MUSIC.volumeDb} dB`;
+  lane.innerHTML = `
+    <span aria-hidden="true">♪</span>
+    <b title="${esc(MUSIC.name)}">${esc(MUSIC.name)}</b>
+    <label for="musVolRange" class="sr-only">Music volume in dB</label>
+    <input type="range" id="musVolRange" min="-36" max="0" step="1" value="${MUSIC.volumeDb}" title="Background music volume (dB)">
+    <small id="musVolReadout">${MUSIC.volumeDb} dB · fade ${MUSIC.fadeIn}s/${MUSIC.fadeOut}s</small>
+    <div class="spacer"></div>
+    <button type="button" class="mini-btn" id="rmMusBtn" aria-label="Remove background music">✕</button>`;
+  const r = $('#musVolRange');
+  let mSnap = null;
+  r.addEventListener('pointerdown', () => { mSnap = takeSnapshot(); });
+  r.addEventListener('input', () => {
+    MUSIC.volumeDb = Number(r.value);
+    musAud.volume = dbToGain(MUSIC.volumeDb);
+    lbl.textContent = `${MUSIC.volumeDb} dB`;
+    $('#musVolReadout').textContent = `${MUSIC.volumeDb} dB · fade ${MUSIC.fadeIn}s/${MUSIC.fadeOut}s`;
+    if($('#modal').classList.contains('on')) updateExportModal();
+  });
+  r.addEventListener('change', () => {
+    if(mSnap && !snapshotsEqual(mSnap, takeSnapshot())) pushUndoSnapshot(mSnap);
+    mSnap = null;
+  });
+  $('#rmMusBtn').addEventListener('click', clearMusic);
 }
 
 /* ==========================================================================
@@ -1953,7 +2508,9 @@ function bindTimeline(){
 function selectItem(sel){
   selected = sel;
   positionLayers();
+  positionImgLayers();
   renderTextLane();
+  renderImgLane();
   buildVideo();
   renderInspector();
 }
@@ -1992,8 +2549,8 @@ function renderInspector(){
         <textarea id="f-text">${esc(it.text)}</textarea>
       </div>
       <div class="grid2">
-        <div class="field"><label for="f-x">X (0–1920)</label><input type="number" id="f-x" min="0" max="1920" step="1" value="${it.x}"></div>
-        <div class="field"><label for="f-y">Y (0–1080)</label><input type="number" id="f-y" min="0" max="1080" step="1" value="${it.y}"></div>
+        <div class="field"><label for="f-x">X (0–${canvasW})</label><input type="number" id="f-x" min="0" max="${canvasW}" step="1" value="${it.x}"></div>
+        <div class="field"><label for="f-y">Y (0–${canvasH})</label><input type="number" id="f-y" min="0" max="${canvasH}" step="1" value="${it.y}"></div>
       </div>
       <div class="field">
         <label for="f-size-range"><span>Size (px)</span><span id="sizeReadout">${it.size} px</span></label>
@@ -2007,7 +2564,7 @@ function renderInspector(){
         <div class="field"><label for="f-end">End (s)</label><input type="number" step="0.05" min="0" max="${DUR}" id="f-end" value="${it.end}"></div>
       </div>
       <div class="field-err" id="txtErr" role="alert"></div>
-      <div class="note">Centred on X and Y (1920×1080 grid). White, Poppins Bold. Shadow: black at alpha 190 (74.5%), 3 px down, 8 px blur. Fades in over 0.2 s, hard cut at end.</div>
+      <div class="note">Centred on X and Y (${canvasW}×${canvasH} grid). White, Poppins Bold. Shadow: black at alpha 190 (74.5%), 3 px down, 8 px blur. Fades in over 0.2 s, hard cut at end.</div>
       <div class="btn-row">
         <button type="button" class="ghost" id="dupTxt" aria-label="Duplicate text layer">Duplicate</button>
         <button type="button" class="danger-btn" id="delTxt" aria-label="Delete text layer">Delete layer</button>
@@ -2045,8 +2602,8 @@ function renderInspector(){
       pushUndoSnapshot(snap);
       refreshAll({rebuildLayers:false, rebuildVideo:false, rebuildTextLane:false, rebuildInspector:false});
     }
-    fX.addEventListener('input', () => applyXY(fX, 'x', 1920));
-    fY.addEventListener('input', () => applyXY(fY, 'y', 1080));
+    fX.addEventListener('input', () => applyXY(fX, 'x', canvasW));
+    fY.addEventListener('input', () => applyXY(fY, 'y', canvasH));
 
     let sliderSnap = null;
     fRange.addEventListener('pointerdown', () => { sliderSnap = takeSnapshot(); });
@@ -2086,8 +2643,8 @@ function renderInspector(){
         showInlineError(errBox, changedEl, 'Enter valid numbers for start and end.');
         return;
       }
-      if(ns < 0 || ns > DUR || ne < 0 || ne > DUR){
-        showInlineError(errBox, changedEl, `Times must stay within 0.00 s to ${DUR.toFixed(2)} s.`);
+      if(ns < 0 || ne < 0){
+        showInlineError(errBox, changedEl, 'Times cannot be negative.');
         return;
       }
       if(ns >= ne){
@@ -2107,6 +2664,109 @@ function renderInspector(){
 
     $('#dupTxt').addEventListener('click', () => duplicateText(it.id));
     $('#delTxt').addEventListener('click', () => deleteText(it.id));
+    return;
+  }
+
+  if(selected.type === 'img'){
+    const im = findImgById(selected.id);
+    if(!im){ selected = null; box.innerHTML = emptyInspector(); return; }
+    const opPct = Math.round((im.opacity ?? 1) * 100);
+    box.innerHTML = `
+      <div class="insp-head">
+        <b title="${esc(im.file)}">Logo · ${esc(im.file)}</b>
+        <span class="tag">${im.start.toFixed(2)}–${im.end.toFixed(2)} s</span>
+      </div>
+      <div class="grid2">
+        <div class="field"><label for="i-x">X (0–${canvasW})</label><input type="number" id="i-x" min="0" max="${canvasW}" step="1" value="${im.x}"></div>
+        <div class="field"><label for="i-y">Y (0–${canvasH})</label><input type="number" id="i-y" min="0" max="${canvasH}" step="1" value="${im.y}"></div>
+      </div>
+      <div class="field">
+        <label for="i-w-range"><span>Width (px)</span><span id="imgWReadout">${im.width} px</span></label>
+        <div class="grid2" style="grid-template-columns:1fr 78px;align-items:center">
+          <input type="range" id="i-w-range" min="40" max="${canvasW}" step="4" value="${clamp(im.width,40,canvasW)}" aria-label="Logo width slider">
+          <input type="number" id="i-w" min="20" max="${canvasW}" step="1" value="${im.width}" aria-label="Logo width in pixels">
+        </div>
+      </div>
+      <div class="field">
+        <label for="i-op"><span>Opacity</span><span id="imgOpReadout">${opPct}%</span></label>
+        <input type="range" id="i-op" min="10" max="100" step="5" value="${opPct}" aria-label="Logo opacity">
+      </div>
+      <div class="grid2">
+        <div class="field"><label for="i-start">Start (s)</label><input type="number" step="0.05" min="0" id="i-start" value="${im.start}"></div>
+        <div class="field"><label for="i-end">End (s)</label><input type="number" step="0.05" min="0.05" id="i-end" value="${im.end}"></div>
+      </div>
+      <div class="field-err" id="imgErr" role="alert"></div>
+      <div class="note">Drag the image on the preview to position it or drag its corner dot to resize. Fades in over 0.2 s and renders crisp with alpha in FFmpeg.</div>
+      <div class="btn-row">
+        <button type="button" class="ghost" id="dupImg">Duplicate</button>
+        <button type="button" class="danger-btn" id="delImg">Delete overlay</button>
+      </div>`;
+
+    const errBox = $('#imgErr');
+    const iX = $('#i-x'), iY = $('#i-y'), iW = $('#i-w'), iWR = $('#i-w-range'), iOp = $('#i-op');
+    const iS = $('#i-start'), iE = $('#i-end');
+    function applyImgXY(el, key, max){
+      const v = Number(el.value);
+      if(!Number.isFinite(v) || v < 0 || v > max){ showInlineError(errBox, el, `${key.toUpperCase()} must be 0–${max}.`); return; }
+      showInlineError(errBox, el, '');
+      const snap = takeSnapshot();
+      im[key] = Math.round(v);
+      pushUndoSnapshot(snap);
+      positionImgLayers();
+    }
+    iX.addEventListener('input', () => applyImgXY(iX, 'x', canvasW));
+    iY.addEventListener('input', () => applyImgXY(iY, 'y', canvasH));
+
+    let wSnap = null;
+    iWR.addEventListener('pointerdown', () => { wSnap = takeSnapshot(); });
+    iWR.addEventListener('input', () => {
+      im.width = Number(iWR.value);
+      iW.value = im.width;
+      $('#imgWReadout').textContent = `${im.width} px`;
+      positionImgLayers();
+    });
+    iWR.addEventListener('change', () => { if(wSnap && !snapshotsEqual(wSnap, takeSnapshot())) pushUndoSnapshot(wSnap); wSnap = null; });
+
+    iW.addEventListener('input', () => {
+      const v = Number(iW.value);
+      if(!Number.isFinite(v) || v < 20 || v > canvasW){ showInlineError(errBox, iW, `Width must be 20–${canvasW} px.`); return; }
+      showInlineError(errBox, iW, '');
+      const snap = takeSnapshot();
+      im.width = Math.round(v);
+      iWR.value = clamp(im.width, 40, canvasW);
+      $('#imgWReadout').textContent = `${im.width} px`;
+      pushUndoSnapshot(snap);
+      positionImgLayers();
+    });
+
+    let opSnap = null;
+    iOp.addEventListener('pointerdown', () => { opSnap = takeSnapshot(); });
+    iOp.addEventListener('input', () => {
+      im.opacity = round2(Number(iOp.value) / 100);
+      $('#imgOpReadout').textContent = `${iOp.value}%`;
+      updatePlayback({forceSeek:false});
+    });
+    iOp.addEventListener('change', () => { if(opSnap && !snapshotsEqual(opSnap, takeSnapshot())) pushUndoSnapshot(opSnap); opSnap = null; });
+
+    function applyImgTimes(el){
+      const ns = Number(iS.value), ne = Number(iE.value);
+      iS.removeAttribute('aria-invalid'); iE.removeAttribute('aria-invalid');
+      if(!Number.isFinite(ns) || !Number.isFinite(ne) || ns < 0 || ns >= ne){
+        showInlineError(errBox, el, 'Start must be ≥ 0 and less than end.');
+        return;
+      }
+      showInlineError(errBox, null, '');
+      const snap = takeSnapshot();
+      im.start = round2(ns); im.end = round2(ne);
+      pushUndoSnapshot(snap);
+      box.querySelector('.tag').textContent = `${im.start.toFixed(2)}–${im.end.toFixed(2)} s`;
+      refreshAll({rebuildLayers:false, rebuildVideo:false, rebuildInspector:false});
+    }
+    iS.addEventListener('input', () => applyImgTimes(iS));
+    iE.addEventListener('input', () => applyImgTimes(iE));
+
+    $('#dupImg').addEventListener('click', () => duplicateImage(im.id));
+    $('#delImg').addEventListener('click', () => deleteImage(im.id));
     return;
   }
 
@@ -2135,6 +2795,7 @@ function renderInspector(){
       <div class="btn-row" style="margin-top:4px;margin-bottom:8px">
         <button type="button" class="mini-btn" id="moveLeftBtn" ${idx === 0 ? 'disabled' : ''} aria-label="Move clip earlier">← Move left</button>
         <button type="button" class="mini-btn" id="moveRightBtn" ${idx === SEGS.length - 1 ? 'disabled' : ''} aria-label="Move clip later">Move right →</button>
+        <button type="button" class="mini-btn" id="splitSegBtn" aria-label="Split clip at playhead">✂ Split</button>
       </div>
       <div class="grid2">
         <div class="field">
@@ -2226,13 +2887,6 @@ function bindSegInspector(s, idx){
     }
     const newSrcLen = round2(nOut - nIn);
     let newHoldTo = s.hold ? Math.max(newSrcLen, s.holdTo ?? newSrcLen) : null;
-    const newSegLen = s.hold ? newHoldTo : newSrcLen;
-    const otherDur = round2(totalTimelineDur() - segTlLen(s));
-    if(otherDur + newSegLen > DUR + 1e-3){
-      const maxAllow = Math.max(0, round2(DUR - otherDur));
-      showInlineError(errBox, changedEl, `Exceeds ${DUR.toFixed(2)} s project limit (max segment length ${maxAllow.toFixed(2)} s).`);
-      return;
-    }
     const snap = takeSnapshot();
     s.src = [round2(nIn), round2(nOut)];
     if(s.hold) s.holdTo = round2(newHoldTo);
@@ -2248,8 +2902,8 @@ function bindSegInspector(s, idx){
   fTl.addEventListener('input', () => {
     clearErrs();
     const nTl = Number(fTl.value);
-    if(!Number.isFinite(nTl) || nTl < 0 || nTl > DUR){
-      showInlineError(errBox, fTl, `Timeline start must be between 0.00 s and ${DUR.toFixed(2)} s.`);
+    if(!Number.isFinite(nTl) || nTl < 0){
+      showInlineError(errBox, fTl, 'Timeline start cannot be negative.');
       return;
     }
     if(idx === 0){
@@ -2262,11 +2916,6 @@ function bindSegInspector(s, idx){
     const newPrevLen = round2(nTl - prev.tl[0]);
     if(newPrevLen < MIN_SEG){
       showInlineError(errBox, fTl, `Must be after previous clip start (${(prev.tl[0] + MIN_SEG).toFixed(2)} s).`);
-      return;
-    }
-    const delta = round2(nTl - s.tl[0]);
-    if(totalTimelineDur() + delta > DUR + 1e-3){
-      showInlineError(errBox, fTl, `Moving start to ${nTl.toFixed(2)} s pushes project past ${DUR.toFixed(2)} s.`);
       return;
     }
     if(prev.hold){
@@ -2303,18 +2952,12 @@ function bindSegInspector(s, idx){
       clearErrs();
       const v = Number(fHoldTo.value);
       const minLen = segSrcLen(s);
-      const otherDur = round2(totalTimelineDur() - segTlLen(s));
-      const maxLen = round2(DUR - otherDur);
       if(!Number.isFinite(v)){
         showInlineError(errBox, fHoldTo, 'Enter a valid hold length.');
         return;
       }
       if(v < minLen - 1e-3){
         showInlineError(errBox, fHoldTo, `Hold length must be at least clip length (${minLen.toFixed(2)} s).`);
-        return;
-      }
-      if(v > maxLen + 1e-3){
-        showInlineError(errBox, fHoldTo, `Hold length exceeds ${DUR.toFixed(2)} s project limit (max ${maxLen.toFixed(2)} s).`);
         return;
       }
       const snap = takeSnapshot();
@@ -2327,6 +2970,7 @@ function bindSegInspector(s, idx){
 
   $('#moveLeftBtn').addEventListener('click', () => moveSegOrder(s.id, idx - 1));
   $('#moveRightBtn').addEventListener('click', () => moveSegOrder(s.id, idx + 1));
+  $('#splitSegBtn').addEventListener('click', splitAtPlayhead);
 
   const fZoom = $('#s-zoom');
   let zoomSnap = null;
@@ -2419,9 +3063,10 @@ function emptyInspector(){
 function addText(size){
   const snap = takeSnapshot();
   const id = nextTextId++;
-  const start = round2(clamp(t, 0, DUR - 0.5));
+  const start = round2(clamp(t, 0, Math.max(0, DUR - 0.5)));
   const end = round2(Math.min(DUR, start + 2));
-  texts.push({id, text:'New caption', x:960, y:900, size, start, end});
+  texts.push({id, text:'New caption', x:Math.round(canvasW / 2), y:Math.round(canvasH * 0.84), size, start, end});
+  if(t < start + 0.22) t = round2(Math.min(end - 0.05, start + 0.25));
   pushUndoSnapshot(snap);
   selected = {type:'text', id};
   refreshAll({forceSeek:false});
@@ -2435,7 +3080,7 @@ function duplicateText(id){
   const copy = {
     ...src,
     id: newId,
-    y: clamp(src.y + 60, 60, 1020)
+    y: clamp(src.y + 60, 60, canvasH - 60)
   };
   texts.push(copy);
   pushUndoSnapshot(snap);
@@ -2451,9 +3096,53 @@ function deleteText(id){
   texts = texts.filter(x => x.id !== id);
   if(selected && selected.type === 'text' && selected.id === id) selected = null;
   pushUndoSnapshot(snap);
-  // Refresh everything in one place so preview, timeline, and inspector stay in sync immediately
   refreshAll({forceSeek:false});
   toast('Deleted text layer');
+}
+
+function addImageOverlay(m){
+  const snap = takeSnapshot();
+  const id = nextImgId++;
+  const start = round2(clamp(t, 0, Math.max(0, DUR - 0.5)));
+  const end = round2(Math.min(DUR, Math.max(start + 3, totalTimelineDur() || DUR)));
+  images.push({
+    id,
+    file: m.name,
+    url: m.url,
+    x: Math.round(canvasW / 2),
+    y: Math.round(canvasH * 0.22),
+    width: Math.round(Math.min(320, canvasW * 0.28)),
+    start,
+    end,
+    opacity: 1
+  });
+  if(t < start + 0.22) t = round2(Math.min(end - 0.05, start + 0.25));
+  pushUndoSnapshot(snap);
+  selected = {type:'img', id};
+  refreshAll({forceSeek:false});
+  toast(`Added logo overlay: ${m.name}`);
+}
+
+function duplicateImage(id){
+  const src = findImgById(id);
+  if(!src) return;
+  const snap = takeSnapshot();
+  const newId = nextImgId++;
+  images.push({...src, id:newId, x:clamp(src.x + 40, 40, canvasW - 40), y:clamp(src.y + 40, 40, canvasH - 40)});
+  pushUndoSnapshot(snap);
+  selected = {type:'img', id:newId};
+  refreshAll({forceSeek:false});
+  toast('Duplicated logo overlay');
+}
+
+function deleteImage(id){
+  if(!findImgById(id)) return;
+  const snap = takeSnapshot();
+  images = images.filter(im => im.id !== id);
+  if(selected && selected.type === 'img' && selected.id === id) selected = null;
+  pushUndoSnapshot(snap);
+  refreshAll({forceSeek:false});
+  toast('Deleted logo overlay');
 }
 
 function removeSeg(segId){
@@ -2474,14 +3163,20 @@ function clearProject(){
   const snap = takeSnapshot();
   SEGS = [];
   texts = [];
+  images = [];
   VOICE = null;
+  MUSIC = null;
   voiceCleared = true;
+  voiceCleanup = false;
   aud.removeAttribute('src');
+  musAud.pause();
+  musAud.removeAttribute('src');
   selected = null;
   t = 0;
   $('#projName').value = 'Untitled video';
   pushUndoSnapshot(snap);
   renderVoiceTrack();
+  renderMusicTrack();
   refreshAll({forceSeek:true});
   toast('Cleared project — upload clips to start fresh (Ctrl/Cmd+Z to undo)');
 }
@@ -2492,6 +3187,14 @@ function clearProject(){
 let nextMediaId = 1;
 
 function probe(url, kind){
+  if(kind === 'image'){
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(0);
+      im.onerror = () => rej(new Error('Could not read that image file'));
+      im.src = url;
+    });
+  }
   return new Promise((res, rej) => {
     const el = document.createElement(kind === 'video' ? 'video' : 'audio');
     el.preload = 'metadata';
@@ -2503,8 +3206,8 @@ function probe(url, kind){
 
 async function registerMediaFile(f){
   const kind = (f.type || '').split('/')[0];
-  if(kind !== 'video' && kind !== 'audio'){
-    toast(`${f.name}: video or audio only in v1 (images not supported)`);
+  if(kind !== 'video' && kind !== 'audio' && kind !== 'image'){
+    toast(`${f.name}: upload video, audio, or PNG/JPG images`);
     return null;
   }
   const existing = MEDIA.find(m => m.name === f.name && m.size === f.size);
@@ -2521,7 +3224,7 @@ async function registerMediaFile(f){
       });
       const data = await resp.json();
       if(!resp.ok) throw new Error(data.error || 'Upload failed');
-      const item = {id: nextMediaId++, name: data.name, size: data.size, url: data.url, kind: data.kind, dur: round2(data.dur)};
+      const item = {id: nextMediaId++, name: data.name, size: data.size, url: data.url, kind: data.kind, dur: round2(data.dur || 0)};
       MEDIA.push(item);
       return item;
     } catch(err){
@@ -2556,24 +3259,39 @@ async function addFiles(files){
 function renderMedia(){
   const box = $('#media');
   if(!MEDIA.length){
-    box.innerHTML = `<div class="empty-box"><b>Library is empty</b>Drop video or audio files above to link clips, add segments, or load a voiceover.</div>`;
+    box.innerHTML = `<div class="empty-box"><b>Library is empty</b>Drop video, audio, or PNG/JPG logo files above to build your project.</div>`;
     return;
   }
-  box.innerHTML = MEDIA.map((m, i) => `
+  box.innerHTML = MEDIA.map((m, i) => {
+    const thumbHtml = m.kind === 'image'
+      ? `<div class="thumb"><img src="${esc(m.url)}" alt="${esc(m.name)}"></div>`
+      : `<div class="thumb ${m.kind === 'audio' ? 'vo' : 's3'}" aria-hidden="true"></div>`;
+    const meta = m.kind === 'image' ? 'image overlay' : `${m.dur.toFixed(2)} s · ${m.kind}`;
+    let btns = '';
+    if(m.kind === 'video'){
+      btns = `<button type="button" class="mini-btn" data-add="${i}" aria-label="Add ${esc(m.name)} to timeline">+ Timeline</button>`;
+    } else if(m.kind === 'audio'){
+      btns = `<button type="button" class="mini-btn" data-voice="${i}" aria-label="Use ${esc(m.name)} as voiceover">Voice</button>
+              <button type="button" class="mini-btn" data-music="${i}" aria-label="Use ${esc(m.name)} as background music">+ Music</button>`;
+    } else {
+      btns = `<button type="button" class="mini-btn" data-img="${i}" aria-label="Add ${esc(m.name)} as logo overlay">+ Overlay</button>`;
+    }
+    return `
     <div class="item">
-      <div class="thumb ${m.kind === 'audio' ? 'vo' : 's3'}" aria-hidden="true"></div>
+      ${thumbHtml}
       <div style="flex:1;min-width:0">
         <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(m.name)}">${esc(m.name)}</b>
-        <small>${m.dur.toFixed(2)} s · ${m.kind}</small>
-        <div class="item-actions">${m.kind === 'video'
-          ? `<button type="button" class="mini-btn" data-add="${i}" aria-label="Add ${esc(m.name)} to timeline">+ Timeline</button>`
-          : `<button type="button" class="mini-btn" data-voice="${i}" aria-label="Use ${esc(m.name)} as voiceover">Use as voice</button>`}
+        <small>${meta}</small>
+        <div class="item-actions">${btns}
           <button type="button" class="mini-btn" data-del-media="${m.id}" aria-label="Delete ${esc(m.name)} from library" title="Remove from library">✕</button>
         </div>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   box.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => addToTimeline(MEDIA[Number(b.dataset.add)])));
   box.querySelectorAll('[data-voice]').forEach(b => b.addEventListener('click', () => setVoice(MEDIA[Number(b.dataset.voice)])));
+  box.querySelectorAll('[data-music]').forEach(b => b.addEventListener('click', () => setMusic(MEDIA[Number(b.dataset.music)])));
+  box.querySelectorAll('[data-img]').forEach(b => b.addEventListener('click', () => addImageOverlay(MEDIA[Number(b.dataset.img)])));
   box.querySelectorAll('[data-del-media]').forEach(b => b.addEventListener('click', () => deleteMediaItem(Number(b.dataset.delMedia))));
 }
 
@@ -2583,7 +3301,6 @@ async function deleteMediaItem(mediaId){
   const item = MEDIA[idx];
   const snap = takeSnapshot();
   MEDIA.splice(idx, 1);
-  // Remove or unlink references on timeline/voice
   SEGS.forEach(s => {
     if(s.url === item.url){
       s.url = null;
@@ -2592,10 +3309,18 @@ async function deleteMediaItem(mediaId){
       s.label = 'Not linked';
     }
   });
+  images = images.filter(im => im.url !== item.url);
+  if(selected && selected.type === 'img' && !findImgById(selected.id)) selected = null;
   if(VOICE && VOICE.url === item.url){
     VOICE = null;
     aud.removeAttribute('src');
     renderVoiceTrack();
+  }
+  if(MUSIC && MUSIC.url === item.url){
+    MUSIC = null;
+    musAud.pause();
+    musAud.removeAttribute('src');
+    renderMusicTrack();
   }
   if(PY.connected){
     try{
@@ -2611,13 +3336,8 @@ async function deleteMediaItem(mediaId){
 
 function addToTimeline(m){
   const used = relayout();
-  const room = round2(DUR - used);
-  if(room < MIN_SEG){
-    toast('Timeline is full at 15.00 s — trim or remove a clip first');
-    return;
-  }
   const snap = takeSnapshot();
-  const len = round2(Math.min(m.dur, room));
+  const len = Math.max(MIN_SEG, round2(m.dur || 3));
   const id = nextSegId++;
   SEGS.push({
     id,
@@ -2695,6 +3415,7 @@ function bindUploads(){
    ========================================================================== */
 function setDraftMode(isDraft){
   draft = !!isDraft;
+  const spec = ASPECTS[aspect] || ASPECTS['16:9'];
   $('#fullBtn').classList.toggle('on', !draft);
   $('#fullBtn').setAttribute('aria-pressed', String(!draft));
   $('#draftBtn').classList.toggle('on', draft);
@@ -2704,8 +3425,8 @@ function setDraftMode(isDraft){
   $('#expDraftBtn').classList.toggle('on', draft);
   $('#expDraftBtn').setAttribute('aria-pressed', String(draft));
   $('#stageSpecs').textContent = draft
-    ? '640×360 preview · 24 fps · H.264 · AAC 192k'
-    : '1920×1080 · 24 fps · H.264 · AAC 192k';
+    ? `${spec.pw}×${spec.ph} draft (${aspect}) · 24 fps · H.264 · AAC 192k`
+    : `${spec.w}×${spec.h} (${aspect}) · 24 fps · H.264 · AAC 192k`;
   if($('#modal').classList.contains('on')) updateExportModal();
 }
 
@@ -2713,7 +3434,7 @@ function buildProjectObject(){
   const rawName = ($('#projName').value.trim() || 'project').toLowerCase();
   const base = rawName.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'project';
   const output = draft ? `${base}_preview.mp4` : `${base}.mp4`;
-  return {
+  const proj = {
     output,
     voice: VOICE ? VOICE.name : (voiceCleared ? '' : 'voice.mp3'),
     segments: SEGS.map(s => {
@@ -2726,18 +3447,41 @@ function buildProjectObject(){
     }),
     texts: texts.map(x => [x.text, x.x, x.y, x.size, +x.start.toFixed(2), +x.end.toFixed(2)])
   };
+  if(canvasW !== 1920 || canvasH !== 1080){
+    proj.width = canvasW;
+    proj.height = canvasH;
+  }
+  if(voiceCleanup) proj.voice_cleanup = true;
+  if(MUSIC){
+    proj.music = {
+      file: MUSIC.name,
+      volume_db: MUSIC.volumeDb,
+      fade_in: MUSIC.fadeIn,
+      fade_out: MUSIC.fadeOut
+    };
+  }
+  if(images.length){
+    proj.images = images.map(im => ({
+      file: im.file,
+      x: im.x,
+      y: im.y,
+      width: im.width,
+      start: +im.start.toFixed(2),
+      end: +im.end.toFixed(2),
+      opacity: +(im.opacity ?? 1).toFixed(2)
+    }));
+  }
+  return proj;
 }
 
 function validateForExport(){
   const issues = [];
   const totalLen = totalTimelineDur();
 
-  // 1. No timeline clips
   if(!SEGS.length){
     issues.push('No clips on the timeline. Add at least one video clip before exporting.');
   }
 
-  // 2. Clips with no source file linked
   SEGS.forEach((s, idx) => {
     if(!s.linked){
       issues.push(`Clip ${idx + 1} (${s.name}) has no local source file linked.`);
@@ -2750,15 +3494,21 @@ function validateForExport(){
     }
   });
 
-  // 3. Missing voice file (unless user explicitly started a blank silent project)
   if(!VOICE && !voiceCleared){
     issues.push('Voiceover file (voice.mp3) is missing — upload and select an audio track as voice.');
   }
 
-  // 4. Text layers outside their clip or outside 0..15 s
+  images.forEach(im => {
+    if(im.start < 0 || im.start >= im.end){
+      issues.push(`Logo "${im.file}" has an invalid time range.`);
+    } else if(SEGS.length && (im.start >= totalLen - 1e-3 || im.end > totalLen + 1e-3)){
+      issues.push(`Logo "${im.file}" (${im.start.toFixed(2)}–${im.end.toFixed(2)} s) falls outside the timeline clips (0.00–${totalLen.toFixed(2)} s).`);
+    }
+  });
+
   texts.forEach(it => {
     const snippet = it.text.length > 28 ? it.text.slice(0, 28) + '…' : it.text;
-    if(it.start < 0 || it.end > DUR + 1e-3 || it.start >= it.end){
+    if(it.start < 0 || it.start >= it.end){
       issues.push(`Text "${snippet}" (${it.start.toFixed(2)}–${it.end.toFixed(2)} s) has an invalid time range.`);
       return;
     }
@@ -2767,7 +3517,6 @@ function validateForExport(){
       issues.push(`Text "${snippet}" (${it.start.toFixed(2)}–${it.end.toFixed(2)} s) falls outside the timeline clips (0.00–${totalLen.toFixed(2)} s).`);
       return;
     }
-    // Check that the text layer fits inside the clip it starts on
     const segIdx = segAt(it.start);
     const seg = segIdx >= 0 ? SEGS[segIdx] : null;
     if(seg && it.end > seg.tl[1] + 1e-3){
@@ -2780,11 +3529,19 @@ function validateForExport(){
 
 function updateExportModal(){
   const project = buildProjectObject();
+  const spec = ASPECTS[aspect] || ASPECTS['16:9'];
+  const totalLen = totalTimelineDur();
+  const totalFr = Math.round(totalLen * FPS);
   const cmd = draft ? 'python clipjoin.py project.json --preview' : 'python clipjoin.py project.json';
   $('#exportSub').textContent = PY.connected
     ? `${project.output} · ready to render with local Python + FFmpeg`
     : `${project.output} · rendered locally with clipjoin.py`;
-  $('#kvRes').textContent = draft ? '640 × 360 (Lanczos · --preview)' : '1920 × 1080 (Lanczos)';
+  $('#kvRes').textContent = draft
+    ? `${spec.pw} × ${spec.ph} (${aspect} · --preview)`
+    : `${spec.w} × ${spec.h} (${aspect} · Lanczos)`;
+  $('#kvFps').textContent = `24 fps (${totalFr} frames · ${totalLen.toFixed(2)} s)`;
+  $('#kvVoice').textContent = `-14 LUFS · -1.5 dB TP · +0.25 s${voiceCleanup ? ' · Cleanup ON' : ''}`;
+  $('#kvMusic').textContent = MUSIC ? `${MUSIC.name} (${MUSIC.volumeDb} dB)` : 'None';
   $('#cmdCode').textContent = cmd;
   $('#projJson').value = JSON.stringify(project, null, 2);
 
@@ -2875,10 +3632,16 @@ function bindActions(){
   $('#play').addEventListener('click', togglePlay);
   $('#stepBack').addEventListener('click', () => stepTime(-FRAME_DT));
   $('#stepFwd').addEventListener('click', () => stepTime(FRAME_DT));
+  $('#splitBtn').addEventListener('click', splitAtPlayhead);
   $('#undoBtn').addEventListener('click', undo);
   $('#redoBtn').addEventListener('click', redo);
   $('#newProjBtn').addEventListener('click', clearProject);
+  $('#voiceCleanBtn').addEventListener('click', toggleVoiceCleanup);
   frame.addEventListener('pointerdown', startVideoPan);
+
+  document.querySelectorAll('.ratio-btn').forEach(b => {
+    b.addEventListener('click', () => setAspectRatio(b.dataset.ratio));
+  });
 
   let nameSnap = null;
   const pn = $('#projName');
@@ -2888,8 +3651,8 @@ function bindActions(){
     nameSnap = null;
   });
 
-  $('#fullBtn').addEventListener('click', () => { setDraftMode(false); toast('Full quality · 1920×1080'); });
-  $('#draftBtn').addEventListener('click', () => { setDraftMode(true); toast('Draft preview · 640×360'); });
+  $('#fullBtn').addEventListener('click', () => { setDraftMode(false); toast(`Full quality · ${canvasW}×${canvasH}`); });
+  $('#draftBtn').addEventListener('click', () => { const s = ASPECTS[aspect]; setDraftMode(true); toast(`Draft preview · ${s.pw}×${s.ph}`); });
   $('#expFullBtn').addEventListener('click', () => setDraftMode(false));
   $('#expDraftBtn').addEventListener('click', () => setDraftMode(true));
 
@@ -2955,6 +3718,11 @@ function bindActions(){
       togglePlay();
       return;
     }
+    if(e.key.toLowerCase() === 's' && !mod){
+      e.preventDefault();
+      splitAtPlayhead();
+      return;
+    }
     if(e.key === 'ArrowLeft'){
       e.preventDefault();
       stepTime(e.shiftKey ? -1 : -FRAME_DT);
@@ -2969,6 +3737,7 @@ function bindActions(){
       if(!selected) return;
       e.preventDefault();
       if(selected.type === 'text') deleteText(selected.id);
+      else if(selected.type === 'img') deleteImage(selected.id);
       else if(selected.type === 'seg') removeSeg(selected.id);
     }
   });
@@ -3009,7 +3778,7 @@ async function connectPythonBackend(){
     const files = Array.isArray(data.files) ? data.files : [];
     files.forEach(f => {
       if(!MEDIA.some(m => m.name === f.name && m.size === f.size)){
-        MEDIA.push({id: nextMediaId++, name: f.name, size: f.size, url: f.url, kind: f.kind, dur: round2(f.dur)});
+        MEDIA.push({id: nextMediaId++, name: f.name, size: f.size, url: f.url, kind: f.kind, dur: round2(f.dur || 0), w: f.width || 0, h: f.height || 0});
       }
     });
 
@@ -3079,7 +3848,8 @@ async function startPythonRender(){
   rvid.classList.remove('on');
   rvid.removeAttribute('src');
   acts.style.display = 'none';
-  txt.textContent = draft ? 'Rendering 640×360 draft with FFmpeg…' : 'Rendering 1920×1080 MP4 with FFmpeg…';
+  const spec = ASPECTS[aspect] || ASPECTS['16:9'];
+  txt.textContent = draft ? `Rendering ${spec.pw}×${spec.ph} draft with FFmpeg…` : `Rendering ${spec.w}×${spec.h} MP4 with FFmpeg…`;
   meta.textContent = 'Running clipjoin.py';
   updateExportModal();
 
@@ -3166,6 +3936,7 @@ function init(){
   new ResizeObserver(() => {
     layoutScale();
     positionLayers();
+    positionImgLayers();
     renderVoiceTrack();
   }).observe(frame);
 }

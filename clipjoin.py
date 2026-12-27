@@ -271,6 +271,18 @@ def load_and_validate_project(
             }
         )
 
+    # Canvas dimensions (default 1920x1080; supports 9:16, 1:1, or custom even sizes)
+    canvas_w = DEFAULT_WIDTH
+    canvas_h = DEFAULT_HEIGHT
+    if "width" in data and data["width"] is not None:
+        canvas_w = int(round(parse_number(data["width"], "Project 'width'")))
+    if "height" in data and data["height"] is not None:
+        canvas_h = int(round(parse_number(data["height"], "Project 'height'")))
+    if canvas_w < 64 or canvas_h < 64 or canvas_w > 4096 or canvas_h > 4096:
+        raise ClipJoinError("Project width and height must be between 64 and 4096.")
+    canvas_w += canvas_w % 2
+    canvas_h += canvas_h % 2
+
     # Voiceover
     raw_voice = data.get("voice")
     voice_path: Path | None = None
@@ -282,6 +294,87 @@ def load_and_validate_project(
             raise ClipJoinError(f"Voiceover file not found: '{voice_path}'")
         voice_probe = probe_media(voice_path)
         get_stream_duration(voice_probe, "audio", voice_path)
+
+    voice_cleanup = bool(data.get("voice_cleanup", False))
+
+    # Optional background music track
+    raw_music = data.get("music")
+    music_cfg: dict[str, Any] | None = None
+    if raw_music is not None and raw_music != "":
+        if isinstance(raw_music, str):
+            raw_music = {"file": raw_music}
+        if not isinstance(raw_music, dict):
+            raise ClipJoinError("Project JSON 'music' must be an object or filename.")
+        raw_mfile = raw_music.get("file")
+        if not isinstance(raw_mfile, str) or not raw_mfile.strip():
+            raise ClipJoinError("Project JSON 'music' is missing a valid 'file' path.")
+        music_path = resolve_path(raw_mfile, project_dir)
+        if not music_path.is_file():
+            raise ClipJoinError(f"Music file not found: '{music_path}'")
+        music_probe = probe_media(music_path)
+        get_stream_duration(music_probe, "audio", music_path)
+        vol_db = parse_number(raw_music.get("volume_db", -18.0), "Music 'volume_db'")
+        fade_in = max(0.0, parse_number(raw_music.get("fade_in", 0.5), "Music 'fade_in'"))
+        fade_out = max(0.0, parse_number(raw_music.get("fade_out", 1.5), "Music 'fade_out'"))
+        music_cfg = {
+            "file": music_path,
+            "volume_db": max(-60.0, min(12.0, vol_db)),
+            "fade_in": fade_in,
+            "fade_out": fade_out,
+        }
+
+    # Optional image / logo overlays
+    raw_images = data.get("images", [])
+    if raw_images is None:
+        raw_images = []
+    if not isinstance(raw_images, list):
+        raise ClipJoinError("Project JSON 'images' must be a list.")
+
+    images: list[dict[str, Any]] = []
+    for idx, img_item in enumerate(raw_images, start=1):
+        if not isinstance(img_item, dict):
+            raise ClipJoinError(f"Image overlay {idx} must be an object.")
+        raw_ifile = img_item.get("file")
+        if not isinstance(raw_ifile, str) or not raw_ifile.strip():
+            raise ClipJoinError(f"Image overlay {idx} is missing a valid 'file' path.")
+        img_path = resolve_path(raw_ifile, project_dir)
+        if not img_path.is_file():
+            raise ClipJoinError(f"Image overlay {idx} file not found: '{img_path}'")
+        try:
+            with Image.open(img_path) as im_check:
+                im_check.verify()
+        except Exception as exc:  # noqa: BLE001
+            raise ClipJoinError(f"Image overlay {idx} ('{raw_ifile}') could not be opened: {exc}") from exc
+
+        ix = parse_number(img_item.get("x", canvas_w / 2), f"Image overlay {idx} 'x'")
+        iy = parse_number(img_item.get("y", canvas_h / 2), f"Image overlay {idx} 'y'")
+        iw = parse_number(img_item.get("width", 260), f"Image overlay {idx} 'width'")
+        istart = parse_number(img_item.get("start", 0), f"Image overlay {idx} 'start'")
+        iend = parse_number(img_item.get("end", total_duration), f"Image overlay {idx} 'end'")
+        iop = parse_number(img_item.get("opacity", 1.0), f"Image overlay {idx} 'opacity'")
+
+        if iw <= 0:
+            raise ClipJoinError(f"Image overlay {idx} ('{raw_ifile}'): width must be positive.")
+        if istart < 0 or iend <= istart:
+            raise ClipJoinError(
+                f"Image overlay {idx} ('{raw_ifile}'): invalid time range ({istart:.2f}–{iend:.2f} s)."
+            )
+        if istart >= total_duration + TIME_EPSILON or iend > total_duration + TIME_EPSILON:
+            raise ClipJoinError(
+                f"Image overlay {idx} ('{raw_ifile}'): times ({istart:.2f}–{iend:.2f} s) are outside "
+                f"video duration ({total_duration:.2f} s)."
+            )
+        images.append(
+            {
+                "file": img_path,
+                "x": ix,
+                "y": iy,
+                "width": iw,
+                "start": istart,
+                "end": min(iend, total_duration),
+                "opacity": max(0.0, min(1.0, iop)),
+            }
+        )
 
     # Text layers
     raw_texts = data.get("texts", [])
@@ -348,8 +441,13 @@ def load_and_validate_project(
 
     return {
         "output": output_path,
+        "width": canvas_w,
+        "height": canvas_h,
         "voice": voice_path,
+        "voice_cleanup": voice_cleanup,
+        "music": music_cfg,
         "segments": segments,
+        "images": images,
         "texts": texts,
         "font": font_path,
         "total_duration": total_duration,
@@ -425,15 +523,74 @@ def render_text_png(
     return left, top
 
 
+def render_image_png(
+    src_path: Path,
+    x: float,
+    y: float,
+    target_w: float,
+    opacity: float,
+    width: int,
+    height: int,
+    scale: float,
+    dest_path: Path,
+) -> tuple[int, int] | None:
+    """Render a positioned, resized, opacity-adjusted image overlay to a cropped RGBA PNG."""
+    with Image.open(src_path) as im:
+        rgba = im.convert("RGBA")
+        ow, oh = rgba.size
+        if ow <= 0 or oh <= 0:
+            return None
+        new_w = max(2, round(target_w * scale))
+        new_h = max(2, round(new_w * (oh / ow)))
+        resized = rgba.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        if opacity < 0.999:
+            r, g, b, a = resized.split()
+            a = a.point(lambda px: round(px * opacity))
+            resized = Image.merge("RGBA", (r, g, b, a))
+
+        canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        px = round(x * scale - new_w / 2)
+        py = round(y * scale - new_h / 2)
+        canvas.alpha_composite(resized, dest=(px, py))
+
+    bbox = canvas.getbbox()
+    if bbox is None:
+        return None
+    left = max(0, bbox[0] & ~1)
+    top = max(0, bbox[1] & ~1)
+    right = min(width, bbox[2] + (bbox[2] & 1))
+    bottom = min(height, bbox[3] + (bbox[3] & 1))
+    canvas.crop((left, top, right, bottom)).save(dest_path, format="PNG")
+    return left, top
+
+
 def render_project(project_path: Path, preview: bool = False, output_override: Path | None = None) -> Path:
     """Validate and render a ClipJoin project to MP4."""
     ffmpeg = check_tool("ffmpeg")
     check_tool("ffprobe")
 
     config = load_and_validate_project(project_path, output_override=output_override)
-    width = PREVIEW_WIDTH if preview else DEFAULT_WIDTH
-    height = PREVIEW_HEIGHT if preview else DEFAULT_HEIGHT
-    scale = width / float(DEFAULT_WIDTH)
+    canvas_w: int = config["width"]
+    canvas_h: int = config["height"]
+
+    if preview:
+        if canvas_w == DEFAULT_WIDTH and canvas_h == DEFAULT_HEIGHT:
+            width, height = PREVIEW_WIDTH, PREVIEW_HEIGHT
+        elif canvas_w == DEFAULT_HEIGHT and canvas_h == DEFAULT_WIDTH:
+            width, height = PREVIEW_HEIGHT, PREVIEW_WIDTH
+        elif canvas_w == canvas_h:
+            width, height = 480, 480
+        else:
+            factor = 640.0 / max(canvas_w, canvas_h)
+            width = max(64, round(canvas_w * factor))
+            height = max(64, round(canvas_h * factor))
+            width += width % 2
+            height += height % 2
+    else:
+        width, height = canvas_w, canvas_h
+
+    scale = width / float(canvas_w)
     total_duration: float = config["total_duration"]
     output_path: Path = config["output"]
 
@@ -443,8 +600,33 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
     with tempfile.TemporaryDirectory(prefix="clipjoin_") as tmpdir:
         tmp_dir_path = Path(tmpdir)
 
+        # Render image overlays first (so text captions appear cleanly above logos/images)
+        overlay_layers: list[dict[str, Any]] = []
+        for idx, item in enumerate(config["images"]):
+            png_path = tmp_dir_path / f"img_{idx:03d}.png"
+            pos = render_image_png(
+                src_path=item["file"],
+                x=item["x"],
+                y=item["y"],
+                target_w=item["width"],
+                opacity=item["opacity"],
+                width=width,
+                height=height,
+                scale=scale,
+                dest_path=png_path,
+            )
+            if pos is not None:
+                overlay_layers.append(
+                    {
+                        "path": png_path,
+                        "ox": pos[0],
+                        "oy": pos[1],
+                        "start": item["start"],
+                        "end": item["end"],
+                    }
+                )
+
         # Render text overlays as transparent PNGs in temporary directory
-        text_layers: list[dict[str, Any]] = []
         font_path: Path | None = config["font"]
         for idx, item in enumerate(config["texts"]):
             assert font_path is not None
@@ -461,7 +643,7 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                 dest_path=png_path,
             )
             if pos is not None:
-                text_layers.append(
+                overlay_layers.append(
                     {
                         "path": png_path,
                         "ox": pos[0],
@@ -525,9 +707,16 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
             voice_idx = input_idx
             input_idx += 1
 
-        # 3. Text PNG inputs
+        # 2b. Optional background music input (looped so short tracks cover any duration)
+        music_idx: int | None = None
+        if config["music"] is not None:
+            cmd.extend(["-stream_loop", "-1", "-i", str(config["music"]["file"])])
+            music_idx = input_idx
+            input_idx += 1
+
+        # 3. Image & Text PNG overlay inputs
         layer_inputs: list[tuple[int, dict[str, Any]]] = []
-        for layer in text_layers:
+        for layer in overlay_layers:
             dur = layer["end"] - layer["start"]
             cmd.extend(
                 [
@@ -556,21 +745,21 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                 f"setpts=PTS-STARTPTS[v0]"
             )
 
-        # 5. Chain alpha-faded text overlays
+        # 5. Chain alpha-faded overlays (images first, then text captions)
         current_v = "v0"
         for idx, (png_in_idx, layer) in enumerate(layer_inputs):
             start = layer["start"]
             end = layer["end"]
             fade_d = min(TEXT_FADE_DURATION, end - start)
-            txt_label = f"txt{idx}"
+            ov_label = f"ov{idx}"
             next_v = f"v{idx + 1}"
             filter_parts.append(
                 f"[{png_in_idx}:v]format=rgba,"
                 f"fade=t=in:st=0:d={fade_d:.6f}:alpha=1,"
-                f"setpts=PTS+{start:.6f}/TB[{txt_label}]"
+                f"setpts=PTS+{start:.6f}/TB[{ov_label}]"
             )
             filter_parts.append(
-                f"[{current_v}][{txt_label}]"
+                f"[{current_v}][{ov_label}]"
                 f"overlay={layer['ox']}:{layer['oy']}:"
                 f"enable='gte(t,{start:.6f})*lt(t,{end:.6f})':"
                 f"eof_action=pass[{next_v}]"
@@ -579,17 +768,56 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
 
         filter_parts.append(f"[{current_v}]format=yuv420p[vout]")
 
-        # 6. Audio filter chain (ignore clips' audio; process voiceover or generate silence)
+        # 6. Audio filter chain (ignore clips' audio; optional voice cleanup + background music)
+        voice_label: str | None = None
         if voice_idx is not None:
-            filter_parts.append(
-                f"[{voice_idx}:a]"
+            voice_chain = f"[{voice_idx}:a]"
+            if config["voice_cleanup"]:
+                voice_chain += (
+                    "highpass=f=80,lowpass=f=12000,afftdn=nf=-25,"
+                    "acompressor=threshold=-20dB:ratio=3:attack=5:release=60,"
+                )
+            voice_chain += (
                 f"adelay={VOICE_DELAY_MS}:all=1,"
                 f"loudnorm=I={LOUDNORM_I}:TP={LOUDNORM_TP}:LRA={LOUDNORM_LRA},"
                 f"apad,"
                 f"atrim=0:{total_duration:.6f},"
-                f"asetpts=PTS-STARTPTS[aout]"
+                f"asetpts=PTS-STARTPTS"
             )
-        else:
+            if music_idx is not None:
+                filter_parts.append(f"{voice_chain}[vo_clean]")
+                voice_label = "[vo_clean]"
+            else:
+                filter_parts.append(f"{voice_chain}[aout]")
+                voice_label = "[aout]"
+
+        if music_idx is not None:
+            mcfg = config["music"]
+            assert mcfg is not None
+            m_chain = (
+                f"[{music_idx}:a]"
+                f"atrim=0:{total_duration:.6f},"
+                f"asetpts=PTS-STARTPTS,"
+                f"volume={mcfg['volume_db']:.2f}dB"
+            )
+            fi = min(mcfg["fade_in"], total_duration / 2.0)
+            fo = min(mcfg["fade_out"], total_duration / 2.0)
+            if fi > 0.01:
+                m_chain += f",afade=t=in:st=0:d={fi:.3f}"
+            if fo > 0.01:
+                fo_st = max(0.0, total_duration - fo)
+                m_chain += f",afade=t=out:st={fo_st:.3f}:d={fo:.3f}"
+            if voice_label is not None:
+                filter_parts.append(f"{m_chain}[mus_bed]")
+                filter_parts.append(
+                    f"{voice_label}[mus_bed]"
+                    f"amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                    f"alimiter=limit=0.84[aout]"
+                )
+            else:
+                filter_parts.append(f"{m_chain}[aout]")
+
+        if voice_idx is None and music_idx is None:
             filter_parts.append(
                 f"anullsrc=channel_layout=stereo:sample_rate={AUDIO_SAMPLE_RATE},"
                 f"atrim=0:{total_duration:.6f},"

@@ -17,6 +17,7 @@ import shutil
 import sys
 import threading
 import time
+import subprocess
 import urllib.parse
 import uuid
 from http import HTTPStatus
@@ -24,18 +25,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 import clipjoin
 
 BASE_DIR = Path(__file__).resolve().parent
-MEDIA_EXTS = {
-    ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".3gp",
-    ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
-}
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".3gp"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
 
 JOBS_LOCK = threading.Lock()
 JOBS: dict[str, dict[str, Any]] = {}
+STRIP_LOCK = threading.Lock()
+STRIP_CACHE: dict[tuple[str, int, float, float, int], bytes] = {}
 
 
 def safe_filename(raw: str) -> str:
@@ -53,11 +56,88 @@ def media_kind(path: Path) -> str | None:
         return "video"
     if ext in AUDIO_EXTS:
         return "audio"
+    if ext in IMAGE_EXTS:
+        return "image"
     return None
 
 
+def probe_image_size(path: Path) -> tuple[int, int]:
+    with Image.open(path) as im:
+        w, h = im.size
+        im.verify()
+    return w, h
+
+
+def build_filmstrip(video_path: Path, start: float, end: float, count: int) -> bytes:
+    """Generate a tiled horizontal JPEG contact strip for timeline clip previews."""
+    st = video_path.stat()
+    start = max(0.0, round(start, 2))
+    dur = max(0.1, round(end - start, 2))
+    count = max(1, min(12, count))
+    key = (video_path.name, st.st_mtime_ns, start, round(start + dur, 2), count)
+    with STRIP_LOCK:
+        cached = STRIP_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    ffmpeg = clipjoin.check_tool("ffmpeg")
+    fps_val = max(0.05, count / dur)
+    vf = (
+        f"fps={fps_val:.4f},"
+        f"scale=120:68:force_original_aspect_ratio=increase,"
+        f"crop=120:68,"
+        f"tile={count}x1"
+    )
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{start:.3f}",
+        "-t",
+        f"{dur:.3f}",
+        "-i",
+        str(video_path),
+        "-vf",
+        vf,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "6",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        # Fallback: single frame thumbnail
+        fb = subprocess.run(
+            [
+                ffmpeg, "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.3f}", "-i", str(video_path),
+                "-vf", "scale=120:68:force_original_aspect_ratio=increase,crop=120:68",
+                "-frames:v", "1", "-q:v", "6", "-f", "image2pipe", "-vcodec", "mjpeg", "-",
+            ],
+            capture_output=True,
+        )
+        if fb.returncode != 0 or not fb.stdout:
+            raise clipjoin.ClipJoinError("Could not generate filmstrip thumbnail.")
+        jpg = fb.stdout
+    else:
+        jpg = proc.stdout
+
+    with STRIP_LOCK:
+        if len(STRIP_CACHE) >= 64:
+            STRIP_CACHE.pop(next(iter(STRIP_CACHE)))
+        STRIP_CACHE[key] = jpg
+    return jpg
+
+
 def list_workspace_media(work_dir: Path) -> list[dict[str, Any]]:
-    """List video and audio files in work_dir with probed durations."""
+    """List video, audio, and image files in work_dir with metadata."""
     items: list[dict[str, Any]] = []
     for entry in sorted(work_dir.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_file() or entry.name.startswith("."):
@@ -66,20 +146,27 @@ def list_workspace_media(work_dir: Path) -> list[dict[str, Any]]:
         if not kind:
             continue
         dur = 0.0
+        img_w = 0
+        img_h = 0
         try:
-            probe = clipjoin.probe_media(entry)
-            dur = round(clipjoin.get_stream_duration(probe, kind, entry), 2)
-        except clipjoin.ClipJoinError:
+            if kind == "image":
+                img_w, img_h = probe_image_size(entry)
+            else:
+                probe = clipjoin.probe_media(entry)
+                dur = round(clipjoin.get_stream_duration(probe, kind, entry), 2)
+        except Exception:  # noqa: BLE001
             continue
-        items.append(
-            {
-                "name": entry.name,
-                "kind": kind,
-                "size": entry.stat().st_size,
-                "dur": dur,
-                "url": "/media/" + urllib.parse.quote(entry.name),
-            }
-        )
+        item: dict[str, Any] = {
+            "name": entry.name,
+            "kind": kind,
+            "size": entry.stat().st_size,
+            "dur": dur,
+            "url": "/media/" + urllib.parse.quote(entry.name),
+        }
+        if kind == "image":
+            item["width"] = img_w
+            item["height"] = img_h
+        items.append(item)
     return items
 
 
@@ -291,6 +378,28 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                 self.send_json(job)
                 return
 
+            if path.startswith("/api/filmstrip/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(path[len("/api/filmstrip/"):]))
+                    target = work_dir / name
+                    if not target.is_file() or media_kind(target) != "video":
+                        self.send_json({"error": "Video not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    start = float(qs.get("start", ["0"])[0])
+                    end = float(qs.get("end", ["5"])[0])
+                    count = int(qs.get("count", ["6"])[0])
+                    jpg = build_filmstrip(target, start, end, count)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(jpg)
+                except Exception as exc:  # noqa: BLE001
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
             if path.startswith("/media/"):
                 try:
                     name = safe_filename(urllib.parse.unquote(path[len("/media/"):]))
@@ -326,7 +435,7 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                 ext = Path(name).suffix.lower()
                 if ext not in MEDIA_EXTS:
                     self.send_json(
-                        {"error": "Only video and audio files are supported in v1."},
+                        {"error": "Supported files: video, audio, and PNG/JPG/WebP images."},
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
@@ -338,6 +447,9 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
 
                 dest = work_dir / name
                 tmp = work_dir / f".upload_{uuid.uuid4().hex}{ext}"
+                img_w = 0
+                img_h = 0
+                dur = 0.0
                 try:
                     remaining = length
                     with tmp.open("wb") as out:
@@ -349,8 +461,11 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                             remaining -= len(chunk)
                     kind = media_kind(tmp)
                     assert kind is not None
-                    probe = clipjoin.probe_media(tmp)
-                    dur = round(clipjoin.get_stream_duration(probe, kind, tmp), 2)
+                    if kind == "image":
+                        img_w, img_h = probe_image_size(tmp)
+                    else:
+                        probe = clipjoin.probe_media(tmp)
+                        dur = round(clipjoin.get_stream_duration(probe, kind, tmp), 2)
                     os.replace(tmp, dest)
                 except Exception as exc:  # noqa: BLE001
                     if tmp.exists():
@@ -358,15 +473,17 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                     self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
 
-                self.send_json(
-                    {
-                        "name": dest.name,
-                        "kind": kind,
-                        "size": dest.stat().st_size,
-                        "dur": dur,
-                        "url": "/media/" + urllib.parse.quote(dest.name),
-                    }
-                )
+                resp_item: dict[str, Any] = {
+                    "name": dest.name,
+                    "kind": kind,
+                    "size": dest.stat().st_size,
+                    "dur": dur,
+                    "url": "/media/" + urllib.parse.quote(dest.name),
+                }
+                if kind == "image":
+                    resp_item["width"] = img_w
+                    resp_item["height"] = img_h
+                self.send_json(resp_item)
                 return
 
             if path == "/api/pauses":
