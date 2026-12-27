@@ -149,7 +149,9 @@ small,.dim{color:var(--mute)}
 }
 .clipbg{position:absolute;inset:0;transition:background .25s}
 .clipbg::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 0%,rgba(255,255,255,.14),transparent 60%),linear-gradient(transparent 60%,rgba(0,0,0,.55))}
-#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;display:none;background:#000}
+#vid{position:absolute;left:0;top:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:fill;z-index:1;display:none;background:#000;touch-action:none}
+.frame.can-pan #vid{cursor:grab}
+.frame.panning #vid{cursor:grabbing}
 .clip-label{
   position:absolute;left:12px;top:10px;font-size:11px;
   background:rgba(11,12,15,.72);padding:4px 9px;border-radius:6px;
@@ -265,10 +267,17 @@ small,.dim{color:var(--mute)}
 .vtrack{height:72px;background:rgba(255,255,255,.015);border-radius:9px}
 .block{
   position:absolute;top:0;bottom:0;border-radius:9px;padding:6px 14px;font-size:11px;
-  overflow:visible;cursor:pointer;border:1px solid rgba(255,255,255,.12);
-  display:flex;flex-direction:column;justify-content:space-between;user-select:none;
+  overflow:visible;cursor:grab;border:1px solid rgba(255,255,255,.12);
+  display:flex;flex-direction:column;justify-content:space-between;user-select:none;touch-action:none;
 }
+.block.dragging{opacity:.55;cursor:grabbing;z-index:5;transform:scale(1.02)}
 .block.sel{outline:2px solid var(--text);outline-offset:1px;z-index:3}
+.drop-marker{
+  position:absolute;top:-4px;bottom:-4px;width:4px;margin-left:-2px;
+  border-radius:999px;background:var(--accent);
+  box-shadow:0 0 12px rgba(255,107,74,.95);z-index:8;pointer-events:none;display:none;
+}
+.drop-marker.on{display:block}
 .block-inner{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:space-between;height:100%;overflow:hidden;pointer-events:none}
 .block-top{display:flex;align-items:center;gap:6px;min-width:0}
 .block b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
@@ -318,8 +327,9 @@ small,.dim{color:var(--mute)}
   position:absolute;height:21px;border-radius:6px;
   background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);
   font-size:10px;padding:2px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  cursor:pointer;color:var(--text);text-align:left;line-height:15px;
+  cursor:grab;color:var(--text);text-align:left;line-height:15px;touch-action:none;
 }
+.tbar.dragging{cursor:grabbing;opacity:.85;z-index:5}
 .tbar:hover{border-color:var(--accent)}
 .tbar.sel{background:var(--accent);color:#0b0c0f;border-color:var(--accent);font-weight:600}
 
@@ -475,6 +485,7 @@ small,.dim{color:var(--mute)}
     <button type="button" class="icon-btn" id="undoBtn" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)" disabled>↶</button>
     <button type="button" class="icon-btn" id="redoBtn" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>↷</button>
   </div>
+  <button type="button" class="ghost" id="newProjBtn" title="Clear all sample clips, text, and voiceover (Undoable)" style="padding:5px 11px;font-size:12px">New blank</button>
   <div class="toggle" role="group" aria-label="Export resolution mode" title="Full 1920x1080 or Draft 640x360 (--preview)">
     <button type="button" id="fullBtn" class="on" aria-pressed="true">Full 1080p</button>
     <button type="button" id="draftBtn" aria-pressed="false">Draft 640×360</button>
@@ -652,9 +663,9 @@ const SNAP_PX = 14;
 
 let nextSegId = 4;
 let SEGS = [
-  {id:1, name:'clip1.mp4', label:'Calendar · ultrasound · shoes', src:[0,5.35], tl:[0,5.35],   hue:'#ff6b4a', cls:'s1', hold:false, holdTo:null, url:null, fileDur:null, linked:false},
-  {id:2, name:'clip1.mp4', label:'Clip 1, second cut',            src:[6,8],    tl:[5.35,7.35],hue:'#ffb347', cls:'s2', hold:false, holdTo:null, url:null, fileDur:null, linked:false},
-  {id:3, name:'clip2.mp4', label:'Flowers, held to 7.65 s',       src:[0,4.03], tl:[7.35,15],  hue:'#5b8cff', cls:'s3', hold:true,  holdTo:7.65, url:null, fileDur:null, linked:false}
+  {id:1, name:'clip1.mp4', label:'Calendar · ultrasound · shoes', src:[0,5.35], tl:[0,5.35],   hue:'#ff6b4a', cls:'s1', hold:false, holdTo:null, url:null, fileDur:null, linked:false, zoom:1, panX:0, panY:0},
+  {id:2, name:'clip1.mp4', label:'Clip 1, second cut',            src:[6,8],    tl:[5.35,7.35],hue:'#ffb347', cls:'s2', hold:false, holdTo:null, url:null, fileDur:null, linked:false, zoom:1, panX:0, panY:0},
+  {id:3, name:'clip2.mp4', label:'Flowers, held to 7.65 s',       src:[0,4.03], tl:[7.35,15],  hue:'#5b8cff', cls:'s3', hold:true,  holdTo:7.65, url:null, fileDur:null, linked:false, zoom:1, panX:0, panY:0}
 ];
 
 let nextTextId = 9;
@@ -682,6 +693,7 @@ let selected = {type:'text', id:1};
 let scale = 1;
 let draft = false; // Full 1080p default so default Blossom export matches PRD verbatim
 let exportAnyway = false;
+let voiceCleared = false;
 
 const $ = s => document.querySelector(s);
 const frame = $('#frame');
@@ -722,6 +734,7 @@ function takeSnapshot(){
     segs: SEGS.map(s => ({...s, src:[s.src[0], s.src[1]], tl:[s.tl[0], s.tl[1]]})),
     texts: texts.map(x => ({...x})),
     voice: VOICE,
+    voiceCleared,
     selected: selected ? {...selected} : null
   };
 }
@@ -735,7 +748,8 @@ function snapshotsEqual(a, b){
     const s1 = a.segs[i], s2 = b.segs[i];
     if(s1.id !== s2.id || s1.name !== s2.name || s1.linked !== s2.linked || s1.hold !== s2.hold ||
        s1.holdTo !== s2.holdTo || s1.src[0] !== s2.src[0] || s1.src[1] !== s2.src[1] ||
-       s1.tl[0] !== s2.tl[0] || s1.tl[1] !== s2.tl[1]) return false;
+       s1.tl[0] !== s2.tl[0] || s1.tl[1] !== s2.tl[1] ||
+       (s1.zoom ?? 1) !== (s2.zoom ?? 1) || (s1.panX ?? 0) !== (s2.panX ?? 0) || (s1.panY ?? 0) !== (s2.panY ?? 0)) return false;
   }
   for(let i = 0; i < a.texts.length; i++){
     const x1 = a.texts[i], x2 = b.texts[i];
@@ -761,6 +775,7 @@ function restoreSnapshot(snap){
   SEGS = snap.segs.map(s => ({...s, src:[s.src[0], s.src[1]], tl:[s.tl[0], s.tl[1]]}));
   texts = snap.texts.map(x => ({...x}));
   VOICE = snap.voice;
+  voiceCleared = !!snap.voiceCleared;
   if(VOICE){ aud.src = VOICE.url; } else { aud.removeAttribute('src'); }
   selected = snap.selected ? {...snap.selected} : null;
   if(selected){
@@ -1097,6 +1112,118 @@ function applyMediaSeek(seg, target, holding){
   }
 }
 
+function applyVideoFraming(seg){
+  if(!seg || !seg.url){
+    frame.classList.remove('can-pan');
+    return;
+  }
+  const zoom = seg.zoom ?? 1;
+  const panX = seg.panX ?? 0;
+  const panY = seg.panY ?? 0;
+  const natW = vid.videoWidth || 16;
+  const natH = vid.videoHeight || 9;
+  const natRatio = natW / natH;
+  const boxRatio = 16 / 9;
+  let baseW, baseH;
+  if(natRatio >= boxRatio){
+    baseH = 100 * zoom;
+    baseW = baseH * (natRatio / boxRatio);
+  } else {
+    baseW = 100 * zoom;
+    baseH = baseW * (boxRatio / natRatio);
+  }
+  const exW = Math.max(0, baseW - 100);
+  const exH = Math.max(0, baseH - 100);
+  vid.style.width = baseW.toFixed(3) + '%';
+  vid.style.height = baseH.toFixed(3) + '%';
+  vid.style.left = (-exW * (1 - panX) / 2).toFixed(3) + '%';
+  vid.style.top = (-exH * (1 - panY) / 2).toFixed(3) + '%';
+  frame.classList.toggle('can-pan', exW > 0.5 || exH > 0.5);
+}
+
+/* Drag video directly inside the preview frame (CapCut-style canvas pan) */
+let vidPanDrag = null;
+function startVideoPan(e){
+  if(e.target.closest('.layer, .layer-resize')) return;
+  const idx = segAt(t);
+  if(idx < 0 || !SEGS[idx]) return;
+  const seg = SEGS[idx];
+  if(!seg.url || t > seg.tl[1] + 1e-6) return;
+  e.preventDefault();
+  selectItem({type:'seg', id:seg.id});
+  const zoom = seg.zoom ?? 1;
+  const natW = vid.videoWidth || 16;
+  const natH = vid.videoHeight || 9;
+  const natRatio = natW / natH;
+  const boxRatio = 16 / 9;
+  const baseW = natRatio >= boxRatio ? 100 * zoom * (natRatio / boxRatio) : 100 * zoom;
+  const baseH = natRatio >= boxRatio ? 100 * zoom : 100 * zoom * (boxRatio / natRatio);
+  const exWPx = ((baseW - 100) / 100) * (frame.clientWidth || 1);
+  const exHPx = ((baseH - 100) / 100) * (frame.clientHeight || 1);
+  if(exWPx < 2 && exHPx < 2){
+    toast('Increase Zoom above 100% in the Inspector to pan a 16:9 video');
+    return;
+  }
+  frame.classList.add('panning');
+  vidPanDrag = {
+    segId: seg.id,
+    sx: e.clientX,
+    sy: e.clientY,
+    ox: seg.panX ?? 0,
+    oy: seg.panY ?? 0,
+    exWPx,
+    exHPx,
+    snap: takeSnapshot(),
+    moved: false
+  };
+  window.addEventListener('pointermove', moveVideoPan);
+  window.addEventListener('pointerup', endVideoPan, {once:true});
+}
+
+function moveVideoPan(e){
+  if(!vidPanDrag) return;
+  const seg = findSegById(vidPanDrag.segId);
+  if(!seg) return;
+  let nx = vidPanDrag.ox;
+  let ny = vidPanDrag.oy;
+  if(vidPanDrag.exWPx >= 2){
+    nx = clamp(vidPanDrag.ox + ((e.clientX - vidPanDrag.sx) / (vidPanDrag.exWPx / 2)), -1, 1);
+  }
+  if(vidPanDrag.exHPx >= 2){
+    ny = clamp(vidPanDrag.oy + ((e.clientY - vidPanDrag.sy) / (vidPanDrag.exHPx / 2)), -1, 1);
+  }
+  const snapX = Math.abs(nx) < 0.05;
+  const snapY = Math.abs(ny) < 0.05;
+  if(snapX) nx = 0;
+  if(snapY) ny = 0;
+  nx = round2(nx);
+  ny = round2(ny);
+  $('#guideV').classList.toggle('on', snapX && vidPanDrag.exWPx >= 2);
+  $('#guideH').classList.toggle('on', snapY && vidPanDrag.exHPx >= 2);
+  if(nx !== (seg.panX ?? 0) || ny !== (seg.panY ?? 0)){
+    seg.panX = nx;
+    seg.panY = ny;
+    vidPanDrag.moved = true;
+    applyVideoFraming(seg);
+  }
+  const coords = $('#dragCoords');
+  coords.textContent = `Video Pan X ${Math.round(nx * 100)}% · Y ${Math.round(ny * 100)}%`;
+  coords.classList.add('on');
+}
+
+function endVideoPan(){
+  window.removeEventListener('pointermove', moveVideoPan);
+  frame.classList.remove('panning');
+  $('#guideV').classList.remove('on');
+  $('#guideH').classList.remove('on');
+  $('#dragCoords').classList.remove('on');
+  if(vidPanDrag && vidPanDrag.moved){
+    pushUndoSnapshot(vidPanDrag.snap);
+    renderInspector();
+  }
+  vidPanDrag = null;
+}
+
 function syncMedia(seg, srcT, holding, forceSeek){
   const segChanged = (seg ? seg.id : null) !== lastSyncedSegId;
   const holdChanged = holding !== lastSyncedHolding;
@@ -1105,14 +1232,18 @@ function syncMedia(seg, srcT, holding, forceSeek){
 
   if(!seg || !seg.url){
     vid.style.display = 'none';
+    frame.classList.remove('can-pan');
     if(!vid.paused) vid.pause();
   } else {
     vid.style.display = 'block';
+    applyVideoFraming(seg);
     const target = holding ? seg.src[1] : srcT;
     if(vid.dataset.src !== seg.url){
       vid.src = seg.url;
       vid.dataset.src = seg.url;
+      vid.onloadedmetadata = () => applyVideoFraming(seg);
       vid.onloadeddata = () => {
+        applyVideoFraming(seg);
         try{ vid.currentTime = target; }catch(_){}
         if(playing && !holding) vid.play().catch(() => {});
       };
@@ -1282,9 +1413,9 @@ function buildVideo(){
     hRight.addEventListener('pointerdown', e => startTrimDrag(e, s.id, 'right', hRight));
     b.appendChild(hRight);
 
-    b.addEventListener('click', e => {
+    b.addEventListener('pointerdown', e => {
       if(e.target.closest('.trim-handle')) return;
-      selectItem({type:'seg', id:s.id});
+      startSegReorderDrag(e, s.id, b);
     });
     b.addEventListener('keydown', e => {
       if(e.key === 'Enter' || e.key === ' '){
@@ -1294,6 +1425,99 @@ function buildVideo(){
     });
     v.appendChild(b);
   });
+
+  const marker = document.createElement('div');
+  marker.className = 'drop-marker';
+  marker.id = 'dropMarker';
+  v.appendChild(marker);
+}
+
+/* CapCut-style drag video clips on timeline to reorder */
+let segDrag = null;
+function startSegReorderDrag(e, segId, blockEl){
+  if(e.button !== 0 && e.pointerType === 'mouse') return;
+  const fromIdx = findSegIdxById(segId);
+  if(fromIdx === -1) return;
+  const laneRect = $('#vlane').getBoundingClientRect();
+  segDrag = {
+    segId,
+    fromIdx,
+    toIdx: fromIdx,
+    blockEl,
+    startX: e.clientX,
+    laneRect,
+    active: false
+  };
+  window.addEventListener('pointermove', moveSegReorderDrag);
+  window.addEventListener('pointerup', endSegReorderDrag, {once:true});
+}
+
+function moveSegReorderDrag(e){
+  if(!segDrag) return;
+  const dx = e.clientX - segDrag.startX;
+  if(!segDrag.active){
+    if(Math.abs(dx) < 6) return;
+    segDrag.active = true;
+    if(playing) setPlaying(false);
+    selectItem({type:'seg', id:segDrag.segId});
+    segDrag.blockEl.classList.add('dragging');
+  }
+  const relT = clamp(((e.clientX - segDrag.laneRect.left) / (segDrag.laneRect.width || 1)) * DUR, 0, DUR);
+  // Find nearest slot boundary across SEGS
+  const slots = [0];
+  SEGS.forEach(s => slots.push(s.tl[1]));
+  let bestSlot = 0;
+  let bestDist = Infinity;
+  slots.forEach((pos, idx) => {
+    const d = Math.abs(relT - pos);
+    if(d < bestDist){ bestDist = d; bestSlot = idx; }
+  });
+  segDrag.toIdx = bestSlot;
+
+  const marker = $('#dropMarker');
+  if(marker){
+    marker.style.left = pct(slots[bestSlot]);
+    marker.classList.add('on');
+  }
+  const seg = findSegById(segDrag.segId);
+  const labelPos = bestSlot > segDrag.fromIdx ? bestSlot : bestSlot + 1;
+  showTrimTip(e.clientX, segDrag.laneRect.top, `Move "${seg ? seg.name : 'clip'}" to slot ${labelPos}`);
+}
+
+function endSegReorderDrag(){
+  window.removeEventListener('pointermove', moveSegReorderDrag);
+  hideTrimTip();
+  const marker = $('#dropMarker');
+  if(marker) marker.classList.remove('on');
+  if(!segDrag) return;
+  const {segId, fromIdx, toIdx, blockEl, active} = segDrag;
+  blockEl.classList.remove('dragging');
+  segDrag = null;
+
+  if(!active){
+    selectItem({type:'seg', id:segId});
+    return;
+  }
+  const targetIdx = toIdx > fromIdx ? toIdx - 1 : toIdx;
+  if(targetIdx !== fromIdx){
+    moveSegOrder(segId, targetIdx);
+  }
+}
+
+function moveSegOrder(segId, targetIdx){
+  const fromIdx = findSegIdxById(segId);
+  if(fromIdx === -1) return;
+  const clamped = clamp(targetIdx, 0, SEGS.length - 1);
+  if(clamped === fromIdx) return;
+  const snap = takeSnapshot();
+  const [moved] = SEGS.splice(fromIdx, 1);
+  SEGS.splice(clamped, 0, moved);
+  relayout();
+  pushUndoSnapshot(snap);
+  selected = {type:'seg', id:segId};
+  t = moved.tl[0];
+  refreshAll({forceSeek:true});
+  toast(`Moved "${moved.name}" to position ${clamped + 1}`);
 }
 
 /* Trim handle dragging */
@@ -1464,9 +1688,72 @@ function renderTextLane(){
     b.style.top = (map[it.id] * 26) + 'px';
     b.textContent = it.text;
     b.setAttribute('aria-label', `Text: ${it.text}, ${it.start.toFixed(2)} to ${it.end.toFixed(2)} seconds`);
-    b.addEventListener('click', () => selectItem({type:'text', id:it.id}));
+    b.addEventListener('pointerdown', e => startTextBarDrag(e, it.id, b));
     lane.appendChild(b);
   });
+}
+
+let tbarDrag = null;
+function startTextBarDrag(e, id, el){
+  if(e.button !== 0 && e.pointerType === 'mouse') return;
+  const it = findTextById(id);
+  if(!it) return;
+  const laneRect = $('#tlane').getBoundingClientRect();
+  tbarDrag = {
+    id,
+    el,
+    startX: e.clientX,
+    laneRect,
+    origStart: it.start,
+    origEnd: it.end,
+    dur: round2(it.end - it.start),
+    snap: takeSnapshot(),
+    active: false,
+    changed: false
+  };
+  window.addEventListener('pointermove', moveTextBarDrag);
+  window.addEventListener('pointerup', endTextBarDrag, {once:true});
+}
+
+function moveTextBarDrag(e){
+  if(!tbarDrag) return;
+  const dx = e.clientX - tbarDrag.startX;
+  if(!tbarDrag.active){
+    if(Math.abs(dx) < 5) return;
+    tbarDrag.active = true;
+    selectItem({type:'text', id:tbarDrag.id});
+    tbarDrag.el.classList.add('dragging');
+  }
+  const it = findTextById(tbarDrag.id);
+  if(!it) return;
+  const dt = (dx / (tbarDrag.laneRect.width || 1)) * DUR;
+  const ns = round2(clamp(tbarDrag.origStart + dt, 0, DUR - tbarDrag.dur));
+  const ne = round2(ns + tbarDrag.dur);
+  if(ns !== it.start || ne !== it.end){
+    it.start = ns;
+    it.end = ne;
+    tbarDrag.changed = true;
+    tbarDrag.el.style.left = pct(it.start);
+    updatePlayback({forceSeek:false});
+  }
+  showTrimTip(e.clientX, tbarDrag.laneRect.top, `${it.start.toFixed(2)}–${it.end.toFixed(2)} s`);
+}
+
+function endTextBarDrag(){
+  window.removeEventListener('pointermove', moveTextBarDrag);
+  hideTrimTip();
+  if(!tbarDrag) return;
+  const {id, el, snap, active, changed} = tbarDrag;
+  el.classList.remove('dragging');
+  tbarDrag = null;
+  if(!active){
+    selectItem({type:'text', id});
+    return;
+  }
+  if(changed){
+    pushUndoSnapshot(snap);
+    refreshAll({rebuildLayers:false, rebuildVideo:false, forceSeek:false});
+  }
 }
 
 /* ==========================================================================
@@ -1831,16 +2118,23 @@ function renderInspector(){
     const tlLen = segTlLen(s);
     const holdDur = s.hold ? round2(tlLen - srcLen) : 0;
     const videoLib = MEDIA.filter(m => m.kind === 'video');
-    const canRemove = SEGS.length > 1;
+    const zoomPct = Math.round((s.zoom ?? 1) * 100);
+    const panXPct = Math.round((s.panX ?? 0) * 100);
+    const panYPct = Math.round((s.panY ?? 0) * 100);
+    const hasCustomFraming = Math.abs((s.zoom ?? 1) - 1) > 1e-3 || Math.abs(s.panX ?? 0) > 1e-3 || Math.abs(s.panY ?? 0) > 1e-3;
 
     box.innerHTML = `
       <div class="insp-head">
         <b title="${esc(s.name)}">${esc(s.name)}</b>
         <span class="badge ${s.linked ? 'ok' : 'unlinked'}">${s.linked ? 'Linked' : 'Not linked'}</span>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
         <span class="tag">${s.hold ? 'Held' : 'Cut'}</span>
         ${s.fileDur !== null ? `<small>File duration: ${s.fileDur.toFixed(2)} s</small>` : '<small>Placeholder clip</small>'}
+      </div>
+      <div class="btn-row" style="margin-top:4px;margin-bottom:8px">
+        <button type="button" class="mini-btn" id="moveLeftBtn" ${idx === 0 ? 'disabled' : ''} aria-label="Move clip earlier">← Move left</button>
+        <button type="button" class="mini-btn" id="moveRightBtn" ${idx === SEGS.length - 1 ? 'disabled' : ''} aria-label="Move clip later">Move right →</button>
       </div>
       <div class="grid2">
         <div class="field">
@@ -1860,6 +2154,11 @@ function renderInspector(){
           <input type="number" id="s-len" value="${tlLen.toFixed(2)}" disabled aria-label="Segment length">
         </div>
       </div>
+      <div class="field">
+        <label for="s-zoom"><span>Framing zoom · drag video to pan</span><span id="zoomReadout">${zoomPct}% (X ${panXPct}%, Y ${panYPct}%)</span></label>
+        <input type="range" id="s-zoom" min="100" max="300" step="5" value="${zoomPct}" aria-label="Video framing zoom">
+        ${hasCustomFraming ? '<button type="button" class="mini-btn" id="resetFrameBtn" style="align-self:flex-start;margin-top:4px">Reset framing</button>' : ''}
+      </div>
       <label class="check-row">
         <input type="checkbox" id="s-hold" ${s.hold ? 'checked' : ''}>
         <span>Hold last frame after clip ends</span>
@@ -1872,7 +2171,7 @@ function renderInspector(){
       <div class="field-err" id="segErr" role="alert"></div>
       <div class="note">${s.hold
         ? `Freezes the last frame after ${srcLen.toFixed(2)} s until the segment reaches ${tlLen.toFixed(2)} s.`
-        : 'Hard cut in and out. The clip’s own audio is ignored.'} Scaled to 1920×1080 with Lanczos and centre-cropped.</div>
+        : 'Hard cut in and out. Clip audio is muted automatically.'} Drag clips on the timeline to reorder, or drag video in the preview to pan.</div>
       <div class="field">
         <label for="relink">Link local source video</label>
         <input type="file" id="relink" accept="video/*">
@@ -1886,7 +2185,7 @@ function renderInspector(){
           </select>
         </div>` : ''}
       <div class="btn-row">
-        <button type="button" class="danger-btn" id="rmSeg" ${canRemove ? '' : 'disabled aria-disabled="true" title="At least one clip must remain on the timeline"'}>Remove from timeline</button>
+        <button type="button" class="danger-btn" id="rmSeg">Remove from timeline</button>
       </div>`;
 
     bindSegInspector(s, idx);
@@ -2026,6 +2325,35 @@ function bindSegInspector(s, idx){
     });
   }
 
+  $('#moveLeftBtn').addEventListener('click', () => moveSegOrder(s.id, idx - 1));
+  $('#moveRightBtn').addEventListener('click', () => moveSegOrder(s.id, idx + 1));
+
+  const fZoom = $('#s-zoom');
+  let zoomSnap = null;
+  fZoom.addEventListener('pointerdown', () => { zoomSnap = takeSnapshot(); });
+  fZoom.addEventListener('input', () => {
+    s.zoom = round2(Number(fZoom.value) / 100);
+    $('#zoomReadout').textContent = `${fZoom.value}% (X ${Math.round((s.panX ?? 0) * 100)}%, Y ${Math.round((s.panY ?? 0) * 100)}%)`;
+    applyVideoFraming(s);
+  });
+  fZoom.addEventListener('change', () => {
+    if(zoomSnap && !snapshotsEqual(zoomSnap, takeSnapshot())) pushUndoSnapshot(zoomSnap);
+    zoomSnap = null;
+    renderInspector();
+  });
+
+  const resetBtn = $('#resetFrameBtn');
+  if(resetBtn){
+    resetBtn.addEventListener('click', () => {
+      const snap = takeSnapshot();
+      s.zoom = 1; s.panX = 0; s.panY = 0;
+      pushUndoSnapshot(snap);
+      applyVideoFraming(s);
+      renderInspector();
+      toast('Reset video framing');
+    });
+  }
+
   $('#rmSeg').addEventListener('click', () => removeSeg(s.id));
 
   $('#relink').addEventListener('change', async e => {
@@ -2129,7 +2457,6 @@ function deleteText(id){
 }
 
 function removeSeg(segId){
-  if(SEGS.length <= 1) return; // Button is disabled; guard for keyboard Delete too
   const idx = findSegIdxById(segId);
   if(idx === -1) return;
   const snap = takeSnapshot();
@@ -2140,6 +2467,23 @@ function removeSeg(segId){
   pushUndoSnapshot(snap);
   refreshAll({forceSeek:true});
   toast('Removed clip from timeline');
+}
+
+function clearProject(){
+  if(playing) setPlaying(false);
+  const snap = takeSnapshot();
+  SEGS = [];
+  texts = [];
+  VOICE = null;
+  voiceCleared = true;
+  aud.removeAttribute('src');
+  selected = null;
+  t = 0;
+  $('#projName').value = 'Untitled video';
+  pushUndoSnapshot(snap);
+  renderVoiceTrack();
+  refreshAll({forceSeek:true});
+  toast('Cleared project — upload clips to start fresh (Ctrl/Cmd+Z to undo)');
 }
 
 /* ==========================================================================
@@ -2223,11 +2567,46 @@ function renderMedia(){
         <small>${m.dur.toFixed(2)} s · ${m.kind}</small>
         <div class="item-actions">${m.kind === 'video'
           ? `<button type="button" class="mini-btn" data-add="${i}" aria-label="Add ${esc(m.name)} to timeline">+ Timeline</button>`
-          : `<button type="button" class="mini-btn" data-voice="${i}" aria-label="Use ${esc(m.name)} as voiceover">Use as voice</button>`}</div>
+          : `<button type="button" class="mini-btn" data-voice="${i}" aria-label="Use ${esc(m.name)} as voiceover">Use as voice</button>`}
+          <button type="button" class="mini-btn" data-del-media="${m.id}" aria-label="Delete ${esc(m.name)} from library" title="Remove from library">✕</button>
+        </div>
       </div>
     </div>`).join('');
   box.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => addToTimeline(MEDIA[Number(b.dataset.add)])));
   box.querySelectorAll('[data-voice]').forEach(b => b.addEventListener('click', () => setVoice(MEDIA[Number(b.dataset.voice)])));
+  box.querySelectorAll('[data-del-media]').forEach(b => b.addEventListener('click', () => deleteMediaItem(Number(b.dataset.delMedia))));
+}
+
+async function deleteMediaItem(mediaId){
+  const idx = MEDIA.findIndex(m => m.id === mediaId);
+  if(idx === -1) return;
+  const item = MEDIA[idx];
+  const snap = takeSnapshot();
+  MEDIA.splice(idx, 1);
+  // Remove or unlink references on timeline/voice
+  SEGS.forEach(s => {
+    if(s.url === item.url){
+      s.url = null;
+      s.linked = false;
+      s.fileDur = null;
+      s.label = 'Not linked';
+    }
+  });
+  if(VOICE && VOICE.url === item.url){
+    VOICE = null;
+    aud.removeAttribute('src');
+    renderVoiceTrack();
+  }
+  if(PY.connected){
+    try{
+      await fetch('/api/media/' + encodeURIComponent(item.name), {method: 'DELETE'});
+    } catch(_){}
+  } else if(item.url && item.url.startsWith('blob:')){
+    URL.revokeObjectURL(item.url);
+  }
+  pushUndoSnapshot(snap);
+  refreshAll({rebuildMedia:true, forceSeek:true});
+  toast(`Removed ${item.name} from library`);
 }
 
 function addToTimeline(m){
@@ -2252,7 +2631,10 @@ function addToTimeline(m){
     holdTo: null,
     url: m.url,
     fileDur: m.dur,
-    linked: true
+    linked: true,
+    zoom: 1,
+    panX: 0,
+    panY: 0
   });
   pushUndoSnapshot(snap);
   selected = {type:'seg', id};
@@ -2289,6 +2671,7 @@ async function setVoice(m, {silent = false, recordHistory = true} = {}){
     } catch(_){}
   }
   VOICE = {name: m.name, size: m.size, url: m.url, dur, peaks, silences};
+  voiceCleared = false;
   aud.src = m.url;
   if(recordHistory && snap) pushUndoSnapshot(snap);
   renderVoiceTrack();
@@ -2332,10 +2715,13 @@ function buildProjectObject(){
   const output = draft ? `${base}_preview.mp4` : `${base}.mp4`;
   return {
     output,
-    voice: VOICE ? VOICE.name : 'voice.mp3',
+    voice: VOICE ? VOICE.name : (voiceCleared ? '' : 'voice.mp3'),
     segments: SEGS.map(s => {
       const seg = {file: s.name, start: +s.src[0].toFixed(2), end: +s.src[1].toFixed(2)};
       if(s.hold) seg.hold_to = +(s.tl[1] - s.tl[0]).toFixed(2);
+      if((s.zoom ?? 1) !== 1) seg.zoom = +s.zoom.toFixed(2);
+      if(Math.abs(s.panX ?? 0) > 1e-3) seg.pan_x = +s.panX.toFixed(2);
+      if(Math.abs(s.panY ?? 0) > 1e-3) seg.pan_y = +s.panY.toFixed(2);
       return seg;
     }),
     texts: texts.map(x => [x.text, x.x, x.y, x.size, +x.start.toFixed(2), +x.end.toFixed(2)])
@@ -2364,8 +2750,8 @@ function validateForExport(){
     }
   });
 
-  // 3. Missing voice file
-  if(!VOICE){
+  // 3. Missing voice file (unless user explicitly started a blank silent project)
+  if(!VOICE && !voiceCleared){
     issues.push('Voiceover file (voice.mp3) is missing — upload and select an audio track as voice.');
   }
 
@@ -2491,6 +2877,8 @@ function bindActions(){
   $('#stepFwd').addEventListener('click', () => stepTime(FRAME_DT));
   $('#undoBtn').addEventListener('click', undo);
   $('#redoBtn').addEventListener('click', redo);
+  $('#newProjBtn').addEventListener('click', clearProject);
+  frame.addEventListener('pointerdown', startVideoPan);
 
   let nameSnap = null;
   const pn = $('#projName');
@@ -2581,10 +2969,7 @@ function bindActions(){
       if(!selected) return;
       e.preventDefault();
       if(selected.type === 'text') deleteText(selected.id);
-      else if(selected.type === 'seg'){
-        if(SEGS.length <= 1) toast('Keep at least one clip on the timeline');
-        else removeSeg(selected.id);
-      }
+      else if(selected.type === 'seg') removeSeg(selected.id);
     }
   });
 }

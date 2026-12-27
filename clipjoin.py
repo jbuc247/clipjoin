@@ -241,6 +241,20 @@ def load_and_validate_project(
                     f"than the trimmed segment length ({clip_len:.3f} s)."
                 )
 
+        zoom = 1.0
+        if "zoom" in seg and seg["zoom"] is not None:
+            zoom = parse_number(seg["zoom"], f"Segment {idx} 'zoom'")
+            if zoom < 1.0 or zoom > 4.0:
+                raise ClipJoinError(
+                    f"Segment {idx} ('{raw_file}'): zoom ({zoom:.2f}) must be between 1.0 and 4.0."
+                )
+        pan_x = 0.0
+        if "pan_x" in seg and seg["pan_x"] is not None:
+            pan_x = max(-1.0, min(1.0, parse_number(seg["pan_x"], f"Segment {idx} 'pan_x'")))
+        pan_y = 0.0
+        if "pan_y" in seg and seg["pan_y"] is not None:
+            pan_y = max(-1.0, min(1.0, parse_number(seg["pan_y"], f"Segment {idx} 'pan_y'")))
+
         seg_duration = hold_to if hold_to is not None else clip_len
         total_duration += seg_duration
         segments.append(
@@ -251,6 +265,9 @@ def load_and_validate_project(
                 "clip_len": clip_len,
                 "hold_to": hold_to,
                 "duration": seg_duration,
+                "zoom": zoom,
+                "pan_x": pan_x,
+                "pan_y": pan_y,
             }
         )
 
@@ -464,12 +481,26 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
         for idx, seg in enumerate(config["segments"]):
             cmd.extend(["-i", str(seg["file"])])
             seg_label = f"seg{idx}"
+            zoom = seg.get("zoom", 1.0)
+            pan_x = seg.get("pan_x", 0.0)
+            pan_y = seg.get("pan_y", 0.0)
+            sw = max(width, round(width * zoom))
+            sh = max(height, round(height * zoom))
+            sw += sw % 2
+            sh += sh % 2
+            fx = (1.0 - pan_x) * 0.5
+            fy = (1.0 - pan_y) * 0.5
+            crop_expr = (
+                f"crop={width}:{height}"
+                if abs(pan_x) < 1e-6 and abs(pan_y) < 1e-6
+                else f"crop={width}:{height}:(iw-ow)*{fx:.6f}:(ih-oh)*{fy:.6f}"
+            )
             chain = (
                 f"[{input_idx}:v]"
                 f"trim=start={seg['start']:.6f}:end={seg['end']:.6f},"
                 f"setpts=PTS-STARTPTS,"
-                f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={width}:{height},"
+                f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"{crop_expr},"
                 f"setsar=1,"
                 f"format=yuv420p"
             )

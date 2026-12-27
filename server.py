@@ -453,6 +453,23 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
 
             self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+        def do_DELETE(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/api/media/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(path[len("/api/media/"):]))
+                    target = work_dir / name
+                    if target.suffix.lower() not in MEDIA_EXTS:
+                        raise ValueError("Can only delete media files.")
+                    if target.is_file():
+                        target.unlink()
+                    self.send_json({"deleted": name})
+                except (ValueError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
     return ClipJoinHandler
 
 
