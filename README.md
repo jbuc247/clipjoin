@@ -1,6 +1,8 @@
-# ClipJoin
+# ClipJoin & ClipJoin Studio
 
-Command-line Python tool that trims and joins video clips, adds timed text overlays and a normalised voiceover, and exports a finished MP4. Runs on PC and Android (Termux) using only Pillow and the Python standard library alongside FFmpeg.
+ClipJoin trims and joins video clips, adds timed Poppins Bold text overlays and a normalised voiceover, and exports one finished MP4 (`libx264` CRF 18, `yuv420p`, `24 fps`, AAC `192 kbps` @ `48 kHz`, `-14 LUFS`, `-1.5 dB` true peak, `+faststart`).
+
+Runs on **Android (Termux)** and **PC** using only **Pillow**, **FFmpeg**, and the **Python standard library**.
 
 ## Setup
 
@@ -8,44 +10,47 @@ Command-line Python tool that trims and joins video clips, adds timed text overl
 
 ```bash
 pkg update
-pkg install python ffmpeg python-pillow
+pkg install -y git python ffmpeg python-pillow
 termux-setup-storage
+
+git clone https://github.com/jbuc247/clipjoin.git
+cd clipjoin
 ```
 
 ### PC (Linux / macOS / Windows)
 
-Install Python 3 and FFmpeg (with `ffmpeg` and `ffprobe` on `PATH`), then install Pillow:
+Install Python 3 and FFmpeg (with `ffmpeg` and `ffprobe` on `PATH`), then:
 
 ```bash
 pip install pillow
 ```
 
-### Font
+## Option 1: ClipJoin Studio (Browser Editor + Python + FFmpeg)
 
-Place `Poppins-Bold.ttf` in the `fonts/` folder (included in `fonts/Poppins-Bold.ttf`).
-
-## Usage
-
-Render a project at `1920x1080`, `24 fps` (`libx264`, CRF 18, `yuv420p`, AAC 192 kbps @ 48 kHz, `+faststart`):
+Start the local Python studio server in Termux (or on your PC):
 
 ```bash
+python server.py
+```
+
+Then open **http://127.0.0.1:8000** in Chrome on your phone (or PC):
+
+- Clips and voiceover files in the `clipjoin/` folder are auto-detected and linked.
+- Upload video/audio clips right from your phone's storage in the browser.
+- Trim clips with drag handles, edit exact source/timeline timings, place captions using real FFmpeg silence detection (`-35 dB`, `0.2 s`), and click **Render / Export → Render MP4** to render directly with Python + FFmpeg.
+- Preview the finished MP4 inline and tap **Save to Phone Gallery** (on Termux) or **Download MP4**.
+
+*(You can also open `index.html` standalone without `server.py` to edit and copy `project.json`.)*
+
+## Option 2: Command-Line Only (`clipjoin.py`)
+
+```bash
+# Full 1920x1080 render
 python clipjoin.py project.json
-```
 
-Render a faster `640x360` preview (scaling text positions, sizes, and shadows to match):
-
-```bash
-python clipjoin.py project.json --preview
-```
-
-Override the output path on the command line:
-
-```bash
+# Fast 640x360 preview render
 python clipjoin.py project.json --preview -o preview.mp4
-```
 
-List silences in a voiceover track (`silencedetect`, `-35 dB`, `0.2 s`) to help time captions:
-
-```bash
+# List silences in a voiceover (-35 dB, >= 0.2 s)
 python clipjoin.py --pauses voice.mp3
 ```

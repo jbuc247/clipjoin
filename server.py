@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Local Python bridge server for ClipJoin Studio (runs on PC and Termux).
+
+Serves index.html and connects the browser UI directly to clipjoin.py + FFmpeg
+for real MP4 rendering, file uploads, FFmpeg silence detection, and Gallery export.
+Uses only the Python standard library alongside clipjoin.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import clipjoin
+
+BASE_DIR = Path(__file__).resolve().parent
+MEDIA_EXTS = {
+    ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".3gp",
+    ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
+}
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".3gp"}
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"}
+
+JOBS_LOCK = threading.Lock()
+JOBS: dict[str, dict[str, Any]] = {}
+
+
+def safe_filename(raw: str) -> str:
+    """Sanitize a filename so it stays strictly inside BASE_DIR."""
+    name = Path(raw).name.strip()
+    name = re.sub(r"[\x00-\x1f/\\]", "", name)
+    if not name or name in {".", ".."} or name.startswith("."):
+        raise ValueError("Invalid filename.")
+    return name
+
+
+def media_kind(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    return None
+
+
+def list_workspace_media(work_dir: Path) -> list[dict[str, Any]]:
+    """List video and audio files in work_dir with probed durations."""
+    items: list[dict[str, Any]] = []
+    for entry in sorted(work_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        kind = media_kind(entry)
+        if not kind:
+            continue
+        dur = 0.0
+        try:
+            probe = clipjoin.probe_media(entry)
+            dur = round(clipjoin.get_stream_duration(probe, kind, entry), 2)
+        except clipjoin.ClipJoinError:
+            continue
+        items.append(
+            {
+                "name": entry.name,
+                "kind": kind,
+                "size": entry.stat().st_size,
+                "dur": dur,
+                "url": "/media/" + urllib.parse.quote(entry.name),
+            }
+        )
+    return items
+
+
+def termux_gallery_dir() -> Path | None:
+    """Return Termux Movies folder if termux-setup-storage has been run."""
+    movies = Path.home() / "storage" / "movies"
+    if movies.is_dir():
+        return movies
+    shared = Path.home() / "storage" / "shared" / "Movies"
+    if shared.is_dir():
+        return shared
+    return None
+
+
+def run_render_job(job_id: str, project_path: Path, preview: bool) -> None:
+    started = time.monotonic()
+    try:
+        out_path = clipjoin.render_project(project_path, preview=preview)
+        elapsed = round(time.monotonic() - started, 2)
+        size = out_path.stat().st_size if out_path.is_file() else 0
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {
+                    "status": "done",
+                    "output": out_path.name,
+                    "output_url": "/media/" + urllib.parse.quote(out_path.name) + f"?v={int(time.time())}",
+                    "download_url": "/api/download/" + urllib.parse.quote(out_path.name),
+                    "size_bytes": size,
+                    "elapsed_sec": elapsed,
+                    "error": None,
+                }
+            )
+    except Exception as exc:  # noqa: BLE001
+        elapsed = round(time.monotonic() - started, 2)
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {
+                    "status": "error",
+                    "elapsed_sec": elapsed,
+                    "error": str(exc),
+                }
+            )
+
+
+def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
+    class ClipJoinHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            sys.stderr.write(f"[ClipJoin] {self.address_string()} - {fmt % args}\n")
+
+        def send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON body must be an object.")
+            return data
+
+        def serve_file_with_ranges(self, file_path: Path, download: bool = False) -> None:
+            if not file_path.is_file():
+                self.send_json({"error": "File not found"}, HTTPStatus.NOT_FOUND)
+                return
+
+            file_size = file_path.stat().st_size
+            ctype, _ = mimetypes.guess_type(str(file_path))
+            ctype = ctype or "application/octet-stream"
+
+            range_header = self.headers.get("Range")
+            start = 0
+            end = file_size - 1
+            status = HTTPStatus.OK
+
+            if range_header and not download:
+                m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+                if m:
+                    s_str, e_str = m.groups()
+                    if s_str:
+                        start = int(s_str)
+                        end = int(e_str) if e_str else file_size - 1
+                    elif e_str:
+                        suffix = int(e_str)
+                        start = max(0, file_size - suffix)
+                        end = file_size - 1
+                    if start >= file_size or start > end:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    end = min(end, file_size - 1)
+                    status = HTTPStatus.PARTIAL_CONTENT
+
+            length = max(0, end - start + 1)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-cache")
+            if status == HTTPStatus.PARTIAL_CONTENT:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            if download:
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{file_path.name}"',
+                )
+            self.end_headers()
+
+            if self.command == "HEAD":
+                return
+
+            with file_path.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    remaining -= len(chunk)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path.startswith("/media/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(parsed.path[len("/media/"):]))
+                except ValueError:
+                    self.send_response(HTTPStatus.BAD_REQUEST)
+                    self.end_headers()
+                    return
+                self.serve_file_with_ranges(work_dir / name)
+            else:
+                self.send_response(HTTPStatus.NOT_FOUND)
+                self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+
+            if path in {"/", "/index.html"}:
+                index_file = BASE_DIR / "index.html"
+                if not index_file.is_file():
+                    self.send_json({"error": "index.html not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                body = index_file.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            if path == "/api/status":
+                has_ffmpeg = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+                has_font = False
+                try:
+                    clipjoin.find_poppins_bold(work_dir)
+                    has_font = True
+                except clipjoin.ClipJoinError:
+                    has_font = False
+
+                saved_project = None
+                proj_file = work_dir / "project.json"
+                if proj_file.is_file():
+                    try:
+                        saved_project = json.loads(proj_file.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        saved_project = None
+
+                self.send_json(
+                    {
+                        "connected": True,
+                        "cwd": str(work_dir),
+                        "has_ffmpeg": has_ffmpeg,
+                        "has_font": has_font,
+                        "has_gallery": termux_gallery_dir() is not None,
+                        "files": list_workspace_media(work_dir),
+                        "project": saved_project,
+                    }
+                )
+                return
+
+            if path.startswith("/api/render/"):
+                job_id = path[len("/api/render/"):].strip("/")
+                with JOBS_LOCK:
+                    job = JOBS.get(job_id)
+                if not job:
+                    self.send_json({"error": "Unknown render job"}, HTTPStatus.NOT_FOUND)
+                    return
+                self.send_json(job)
+                return
+
+            if path.startswith("/media/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(path[len("/media/"):]))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self.serve_file_with_ranges(work_dir / name, download=False)
+                return
+
+            if path.startswith("/api/download/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(path[len("/api/download/"):]))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self.serve_file_with_ranges(work_dir / name, download=True)
+                return
+
+            self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+
+            if path == "/api/upload":
+                qs = urllib.parse.parse_qs(parsed.query)
+                raw_name = self.headers.get("X-Filename") or (qs.get("name", [""])[0])
+                try:
+                    name = safe_filename(urllib.parse.unquote(raw_name))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                ext = Path(name).suffix.lower()
+                if ext not in MEDIA_EXTS:
+                    self.send_json(
+                        {"error": "Only video and audio files are supported in v1."},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    self.send_json({"error": "Empty upload body."}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                dest = work_dir / name
+                tmp = work_dir / f".upload_{uuid.uuid4().hex}{ext}"
+                try:
+                    remaining = length
+                    with tmp.open("wb") as out:
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            remaining -= len(chunk)
+                    kind = media_kind(tmp)
+                    assert kind is not None
+                    probe = clipjoin.probe_media(tmp)
+                    dur = round(clipjoin.get_stream_duration(probe, kind, tmp), 2)
+                    os.replace(tmp, dest)
+                except Exception as exc:  # noqa: BLE001
+                    if tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                self.send_json(
+                    {
+                        "name": dest.name,
+                        "kind": kind,
+                        "size": dest.stat().st_size,
+                        "dur": dur,
+                        "url": "/media/" + urllib.parse.quote(dest.name),
+                    }
+                )
+                return
+
+            if path == "/api/pauses":
+                try:
+                    data = self.read_json_body()
+                    name = safe_filename(str(data.get("file", "")))
+                    audio_path = work_dir / name
+                    pauses = clipjoin.detect_pauses(audio_path)
+                    self.send_json(
+                        {
+                            "file": name,
+                            "pauses": [
+                                {"start": round(s, 2), "end": round(e, 2), "dur": round(d, 2)}
+                                for s, e, d in pauses
+                            ],
+                        }
+                    )
+                except (ValueError, clipjoin.ClipJoinError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/save":
+                try:
+                    data = self.read_json_body()
+                    project = data.get("project", data)
+                    proj_path = work_dir / "project.json"
+                    proj_path.write_text(json.dumps(project, indent=2) + "\n", encoding="utf-8")
+                    self.send_json({"saved": str(proj_path)})
+                except (ValueError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/render":
+                try:
+                    data = self.read_json_body()
+                    project = data.get("project")
+                    preview = bool(data.get("preview", False))
+                    if not isinstance(project, dict):
+                        raise ValueError("Missing 'project' object.")
+                    proj_path = work_dir / "project.json"
+                    proj_path.write_text(json.dumps(project, indent=2) + "\n", encoding="utf-8")
+                    # Pre-validate synchronously so bad inputs fail fast with a clear message
+                    clipjoin.load_and_validate_project(proj_path)
+                except (ValueError, OSError, clipjoin.ClipJoinError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                job_id = uuid.uuid4().hex[:12]
+                with JOBS_LOCK:
+                    JOBS[job_id] = {
+                        "job_id": job_id,
+                        "status": "running",
+                        "preview": preview,
+                        "output": project.get("output", ""),
+                        "error": None,
+                    }
+                worker = threading.Thread(
+                    target=run_render_job,
+                    args=(job_id, proj_path, preview),
+                    daemon=True,
+                )
+                worker.start()
+                self.send_json({"job_id": job_id, "status": "running"}, HTTPStatus.ACCEPTED)
+                return
+
+            if path == "/api/save-to-gallery":
+                try:
+                    data = self.read_json_body()
+                    name = safe_filename(str(data.get("file", "")))
+                    src = work_dir / name
+                    if not src.is_file():
+                        raise ValueError(f"Rendered file '{name}' not found.")
+                    gal = termux_gallery_dir()
+                    if not gal:
+                        raise ValueError(
+                            "Termux Movies folder not found. Run 'termux-setup-storage' first."
+                        )
+                    dest = gal / name
+                    shutil.copy2(src, dest)
+                    self.send_json({"saved_to": str(dest)})
+                except (ValueError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+    return ClipJoinHandler
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="server.py",
+        description="Run ClipJoin Studio locally with Python + FFmpeg rendering.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Local port to listen on (default: 8000).",
+    )
+    parser.add_argument(
+        "--dir",
+        default=str(BASE_DIR),
+        help="Project folder containing clips, voiceover, and project.json (default: script folder).",
+    )
+    args = parser.parse_args(argv)
+    work_dir = Path(args.dir).resolve()
+    if not work_dir.is_dir():
+        print(f"Error: project directory not found: {work_dir}", file=sys.stderr)
+        return 1
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(work_dir))
+    url = f"http://127.0.0.1:{args.port}"
+    print(f"ClipJoin Studio (Python + FFmpeg) running at: {url}")
+    print(f"Project folder: {work_dir}")
+    print("Open that URL in your browser. Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping ClipJoin Studio server.")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
