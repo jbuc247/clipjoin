@@ -1,0 +1,19 @@
+{
+  "output": "blossom_ad_15s.mp4",
+  "voice": "voice.mp3",
+  "segments": [
+    {"file": "clip1.mp4", "start": 0, "end": 5.35},
+    {"file": "clip1.mp4", "start": 6, "end": 8},
+    {"file": "clip2.mp4", "start": 0, "end": 4.03, "hold_to": 7.65}
+  ],
+  "texts": [
+    ["Planning a family?", 960, 950, 62, 0.25, 1.45],
+    ["Start with the right care.", 960, 950, 62, 1.5, 2.95],
+    ["See your baby grow with ultrasound.", 960, 950, 62, 3.2, 5.3],
+    ["Care for mother and child.", 960, 950, 62, 5.45, 7.3],
+    ["BLOSSOM", 1290, 330, 128, 7.5, 15],
+    ["Reproductive Health", 1290, 455, 62, 7.5, 15],
+    ["& Medical Clinic", 1290, 535, 62, 7.5, 15],
+    ["Call us today", 1290, 680, 56, 11.1, 15]
+  ]
+}
