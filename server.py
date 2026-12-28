@@ -170,6 +170,76 @@ def list_workspace_media(work_dir: Path) -> list[dict[str, Any]]:
     return items
 
 
+def list_sfx_files(work_dir: Path) -> list[dict[str, Any]]:
+    """List built-in and workspace SFX stingers (sfx/*.wav, *.mp3)."""
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for folder in (work_dir / "sfx", BASE_DIR / "sfx"):
+        if not folder.is_dir():
+            continue
+        for entry in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            if media_kind(entry) != "audio" or entry.name in seen:
+                continue
+            dur = 0.5
+            try:
+                probe = clipjoin.probe_media(entry)
+                dur = round(clipjoin.get_stream_duration(probe, "audio", entry), 2)
+            except Exception:  # noqa: BLE001
+                pass
+            seen.add(entry.name)
+            label = entry.stem.replace("_", " ").replace("-", " ").title()
+            items.append(
+                {
+                    "name": entry.name,
+                    "label": label,
+                    "file": f"sfx/{entry.name}",
+                    "dur": dur,
+                    "url": "/sfx/" + urllib.parse.quote(entry.name),
+                }
+            )
+    return items
+
+
+def safe_project_slug(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "_", raw.strip().lower()).strip("_")
+    if not slug:
+        slug = "project"
+    return slug[:60]
+
+
+def list_saved_projects(work_dir: Path) -> list[dict[str, Any]]:
+    """List saved JSON projects inside work_dir/projects/."""
+    proj_dir = work_dir / "projects"
+    if not proj_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in sorted(proj_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            raw = json.loads(entry.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            proj = raw.get("project", raw)
+            name = str(raw.get("name") or entry.stem.replace("_", " ").title())
+            w = int(proj.get("width", 1920) or 1920)
+            h = int(proj.get("height", 1080) or 1080)
+            ratio = "9:16" if h > w else ("1:1" if w == h else "16:9")
+            clips = len(proj.get("segments", [])) if isinstance(proj.get("segments"), list) else 0
+            out.append(
+                {
+                    "id": entry.stem,
+                    "name": name,
+                    "aspect": ratio,
+                    "clips": clips,
+                    "updated": int(entry.stat().st_mtime),
+                }
+            )
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def termux_gallery_dir() -> Path | None:
     """Return Termux Movies folder if termux-setup-storage has been run."""
     movies = Path.home() / "storage" / "movies"
@@ -363,9 +433,40 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                         "has_font": has_font,
                         "has_gallery": termux_gallery_dir() is not None,
                         "files": list_workspace_media(work_dir),
+                        "sfx_files": list_sfx_files(work_dir),
+                        "saved_projects": list_saved_projects(work_dir),
                         "project": saved_project,
                     }
                 )
+                return
+
+            if path == "/api/projects":
+                self.send_json({"projects": list_saved_projects(work_dir)})
+                return
+
+            if path.startswith("/api/projects/"):
+                try:
+                    slug = safe_project_slug(urllib.parse.unquote(path[len("/api/projects/"):]))
+                    target = work_dir / "projects" / f"{slug}.json"
+                    if not target.is_file():
+                        self.send_json({"error": "Saved project not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    raw = json.loads(target.read_text(encoding="utf-8"))
+                    self.send_json(raw)
+                except Exception as exc:  # noqa: BLE001
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path.startswith("/sfx/"):
+                try:
+                    name = safe_filename(urllib.parse.unquote(path[len("/sfx/"):]))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                sfx_target = work_dir / "sfx" / name
+                if not sfx_target.is_file():
+                    sfx_target = BASE_DIR / "sfx" / name
+                self.serve_file_with_ranges(sfx_target, download=False)
                 return
 
             if path.startswith("/api/render/"):
@@ -516,6 +617,26 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                     self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/projects":
+                try:
+                    data = self.read_json_body()
+                    name = str(data.get("name", "")).strip() or "Untitled Project"
+                    project = data.get("project")
+                    if not isinstance(project, dict):
+                        raise ValueError("Missing 'project' object.")
+                    slug = safe_project_slug(name)
+                    proj_dir = work_dir / "projects"
+                    proj_dir.mkdir(exist_ok=True)
+                    dest = proj_dir / f"{slug}.json"
+                    dest.write_text(
+                        json.dumps({"id": slug, "name": name, "project": project}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    self.send_json({"saved": slug, "projects": list_saved_projects(work_dir)})
+                except (ValueError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/render":
                 try:
                     data = self.read_json_body()
@@ -582,6 +703,16 @@ def make_handler(work_dir: Path) -> type[BaseHTTPRequestHandler]:
                     if target.is_file():
                         target.unlink()
                     self.send_json({"deleted": name})
+                except (ValueError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            if path.startswith("/api/projects/"):
+                try:
+                    slug = safe_project_slug(urllib.parse.unquote(path[len("/api/projects/"):]))
+                    target = work_dir / "projects" / f"{slug}.json"
+                    if target.is_file():
+                        target.unlink()
+                    self.send_json({"deleted": slug, "projects": list_saved_projects(work_dir)})
                 except (ValueError, OSError) as exc:
                     self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return

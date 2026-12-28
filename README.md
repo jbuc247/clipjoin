@@ -33,14 +33,26 @@ Start the local Python studio server in Termux (or on your PC):
 python server.py
 ```
 
-Then open **http://127.0.0.1:8000** in Chrome on your phone (or PC):
+Then open **http://127.0.0.1:8000** in Chrome on your phone (or PC).
 
-- Clips, voiceover, music, and PNG/JPG/WebP logo files in the `clipjoin/` folder are auto-detected and linked.
-- Upload video, audio, or image/logo overlays right from your phone's storage in the browser.
-- **CapCut-style timeline:** Split clips at the playhead (`✂ Split` or `S`), drag clips to reorder, trim with drag handles, view real FFmpeg filmstrip thumbnails inside clips, pan/zoom video directly on the preview canvas, and build videos of **any length** (no 15 s cap).
-- **Aspect ratios:** Switch between **16:9** (`1920×1080`), **9:16** (`1080×1920` Reels/TikTok/Shorts), and **1:1** (`1080×1080`) with proportional fast draft previews.
-- **Audio & voice:** Place captions using real FFmpeg silence detection (`-35 dB`, `0.2 s`), toggle **One-tap Voice Cleanup** (highpass/lowpass + denoise + compression), and mix a looping **Background Music** track with volume (dB) and fade-in/out.
-- **Logo / Image overlays:** Drag and resize transparent PNG/JPG/WebP logos directly on the preview frame with centre snap guides and opacity/timing controls.
+### Organized Studio Layout
+The left panel is split into three clean tabs (`Media` | `Motion` | `Projects`) and the right Inspector uses collapsible sections so both desktop and mobile (`< 900 px`) stay uncluttered:
+
+- **Media tab:** Auto-detects or uploads videos, photos (JPG/PNG/WebP), transparent logos, voiceover (`-35 dB` silence detection + one-tap Voice Cleanup), and looping background music with volume & fades.
+- **Motion tab:**
+  - **Text & Logo Motion Animations:** Choose enter animations (`Fade`, `Slide Up/Down/Left/Right`, `Pop`, `Zoom`, `None`), exit styles (`Cut`, `Fade`, `Slide Down`), and duration — previewed live and rendered smoothly in FFmpeg.
+  - **CTA Pill Buttons & Highlight Boxes:** One-tap presets (`CTA Pill Button`, `Offer Badge`, `Headline`, `Brand Title`) plus custom text color, box fill color, opacity, corner radius, and padding.
+  - **Animated Brand / Gradient Cards:** Add 2-color gradient motion backgrounds (`Sunset`, `Midnight`, `Warm Ad`, `Emerald`) with Ken Burns camera drift — build complete motion-graphics ads with zero video footage.
+  - **Photo-to-Motion (Ken Burns):** Add any photo directly to the Video track (`+ Video`) and animate it with `Zoom In`, `Zoom Out`, `Pan Left`, `Pan Right`, or `Pan Up`.
+  - **Sound Effects (SFX) Track:** 4 bundled WAV stingers in `sfx/` (`whoosh`, `pop`, `ding`, `riser`) plus custom audio uploads, draggable on their own timeline lane and mixed into the final MP4 with a broadcast limiter.
+- **Projects tab:**
+  - **Reusable Ad Templates:** Start instantly with `Flash Sale Ad (9:16)`, `Service Promo (16:9)`, `Square Kinetic Ad (1:1)`, or `Blossom Ad (15s)`.
+  - **Saved Projects:** Save, reopen, and delete projects on disk (`projects/*.json`) via `server.py` — no browser storage required.
+- **CapCut-Style Timeline & Visual Polish:**
+  - **Smooth Scene Transitions (`xfade`):** Tap the transition pill between any two clips to switch between `Cut`, `Fade`, `Fade Black`, `Fade White`, `Slide Left/Right`, `Wipe Left/Right`, `Zoom In`, and `Dissolve` (`0.15–1.5 s`).
+  - **Clip Speed (`0.5×`–`2×`), Color Looks & Dim Overlay:** Apply `Vibrant`, `Warm`, `Cinematic`, `B&W`, or `Darken` looks plus a `0–70%` dim overlay so headlines always pop.
+  - **Per-Clip Original Audio:** Keep or mute each video clip's original audio with a per-clip volume (dB) slider.
+  - **Pro Timeline Controls:** Split at the playhead (`✂ Split` or `S`), drag to reorder, trim handles, FFmpeg filmstrips, `16:9` / `9:16` / `1:1` aspect ratios, and any video length.
 - Click **Render / Export → Render MP4** to render directly with Python + FFmpeg, preview inline, and tap **Save to Phone Gallery** (on Termux) or **Download MP4**.
 
 *(You can also open `index.html` standalone without `server.py` to edit and copy `project.json`.)*
@@ -48,10 +60,10 @@ Then open **http://127.0.0.1:8000** in Chrome on your phone (or PC):
 ## Option 2: Command-Line Only (`clipjoin.py`)
 
 ```bash
-# Full 1920x1080 render
+# Full render (respects aspect ratio, motion animations, transitions, SFX, looks)
 python clipjoin.py project.json
 
-# Fast 640x360 preview render
+# Fast draft preview render (640x360 for 16:9, proportional for 9:16 and 1:1)
 python clipjoin.py project.json --preview -o preview.mp4
 
 # List silences in a voiceover (-35 dB, >= 0.2 s)

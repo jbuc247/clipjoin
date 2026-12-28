@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""ClipJoin: Command-line tool to trim and join video clips with timed text and voiceover."""
+"""ClipJoin: Command-line motion-graphics & video editor powered by Python, Pillow, and FFmpeg."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -40,6 +41,24 @@ TEXT_FADE_DURATION = 0.2
 SILENCE_NOISE_DB = "-35dB"
 SILENCE_MIN_DURATION = 0.2
 TIME_EPSILON = 1e-3
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+VALID_TRANSITIONS = {
+    "cut",
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "slideleft",
+    "slideright",
+    "wipeleft",
+    "wiperight",
+    "zoomin",
+    "dissolve",
+}
+VALID_MOTIONS = {"none", "zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up"}
+VALID_LOOKS = {"none", "vibrant", "warm", "cinematic", "bw", "darken"}
+VALID_ANIM_IN = {"fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom", "none"}
+VALID_ANIM_OUT = {"cut", "fade", "slide_down"}
 
 
 class ClipJoinError(Exception):
@@ -101,6 +120,10 @@ def get_stream_duration(probe: dict[str, Any], codec_type: str, path: Path) -> f
     return max(candidates)
 
 
+def probe_has_audio(probe: dict[str, Any]) -> bool:
+    return any(s.get("codec_type") == "audio" for s in probe.get("streams", []))
+
+
 def find_poppins_bold(project_dir: Path) -> Path:
     """Locate Poppins Bold font inside a 'fonts' folder."""
     search_dirs: list[Path] = []
@@ -143,11 +166,112 @@ def resolve_path(raw_path: str, base_dir: Path) -> Path:
     return p
 
 
+def resolve_sfx_path(raw_path: str, project_dir: Path) -> Path:
+    """Locate an SFX file in project dir, project sfx/, or bundled clipjoin sfx/."""
+    p = Path(raw_path)
+    if p.is_absolute():
+        return p
+    script_dir = Path(__file__).resolve().parent
+    candidates = [
+        project_dir / p,
+        project_dir / "sfx" / p.name,
+        script_dir / p,
+        script_dir / "sfx" / p.name,
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return project_dir / p
+
+
 def parse_number(value: Any, label: str) -> float:
     """Validate and convert a JSON numeric field to float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ClipJoinError(f"{label} must be a number, got {value!r}.")
     return float(value)
+
+
+def parse_hex_rgb(raw: Any, default: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Parse a CSS hex color (#RGB or #RRGGBB) to an RGB tuple."""
+    if not isinstance(raw, str):
+        return default
+    s = raw.strip().lstrip("#")
+    if len(s) == 3 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return (int(s[0] * 2, 16), int(s[1] * 2, 16), int(s[2] * 2, 16))
+    if len(s) == 6 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    return default
+
+
+def build_atempo_chain(speed: float) -> str:
+    """Build chained FFmpeg atempo filters (each clamped to [0.5, 2.0])."""
+    parts: list[str] = []
+    rem = speed
+    while rem > 2.0 + 1e-6:
+        parts.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5 - 1e-6:
+        parts.append("atempo=0.5")
+        rem /= 0.5
+    parts.append(f"atempo={rem:.6f}")
+    return ",".join(parts)
+
+
+def look_filter_chain(look: str, dim: float) -> str:
+    """Return optional FFmpeg video color-grading + dim overlay filters."""
+    parts: list[str] = []
+    if look == "vibrant":
+        parts.append("eq=saturation=1.35:contrast=1.08")
+    elif look == "warm":
+        parts.append("colorbalance=rs=0.08:gs=0.02:bs=-0.07,eq=saturation=1.12")
+    elif look == "cinematic":
+        parts.append("eq=contrast=1.14:saturation=0.88:brightness=-0.03,colorbalance=rs=-0.03:bs=0.06,vignette=PI/4")
+    elif look == "bw":
+        parts.append("hue=s=0,eq=contrast=1.15")
+    elif look == "darken":
+        parts.append("eq=brightness=-0.12:contrast=1.08")
+
+    if dim > 0.005:
+        parts.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{min(0.85, dim):.2f}:t=fill")
+    return ",".join(parts)
+
+
+def render_gradient_card_png(
+    color1: tuple[int, int, int],
+    color2: tuple[int, int, int],
+    angle_deg: float,
+    width: int,
+    height: int,
+    dest_path: Path,
+) -> None:
+    """Render a smooth high-resolution linear gradient card PNG with Pillow."""
+    # Render at modest internal resolution and upscale with bicubic for blazing speed on phones
+    gw = max(128, min(320, width // 4))
+    gh = max(128, min(320, height // 4))
+    rad = math.radians(angle_deg)
+    dx = math.cos(rad)
+    dy = math.sin(rad)
+
+    im = Image.new("RGB", (gw, gh))
+    px = im.load()
+    assert px is not None
+    r1, g1, b1 = color1
+    r2, g2, b2 = color2
+    inv_w = 1.0 / max(1, gw - 1)
+    inv_h = 1.0 / max(1, gh - 1)
+
+    for y in range(gh):
+        ny = y * inv_h - 0.5
+        for x in range(gw):
+            nx = x * inv_w - 0.5
+            u = max(0.0, min(1.0, 0.5 + nx * dx + ny * dy))
+            px[x, y] = (
+                int(r1 + (r2 - r1) * u),
+                int(g1 + (g2 - g1) * u),
+                int(b1 + (b2 - b1) * u),
+            )
+
+    im.resize((width, height), Image.Resampling.BICUBIC).save(dest_path, format="PNG")
 
 
 def load_and_validate_project(
@@ -181,95 +305,215 @@ def load_and_validate_project(
             raise ClipJoinError("Project JSON must include a non-empty 'output' file name.")
         output_path = resolve_path(raw_output, project_dir)
 
-    # Segments
+    # Segments (video clips, photo-to-motion clips, or animated gradient cards)
     raw_segments = data.get("segments")
     if not isinstance(raw_segments, list) or not raw_segments:
         raise ClipJoinError("Project JSON must include a non-empty 'segments' list.")
 
-    duration_cache: dict[Path, float] = {}
+    probe_cache: dict[Path, tuple[float, bool]] = {}
     segments: list[dict[str, Any]] = []
-    total_duration = 0.0
+    timeline_cursor = 0.0
 
     for idx, seg in enumerate(raw_segments, start=1):
         if not isinstance(seg, dict):
             raise ClipJoinError(f"Segment {idx} must be an object.")
+
+        seg_type = str(seg.get("type", "")).strip().lower()
         raw_file = seg.get("file")
-        if not isinstance(raw_file, str) or not raw_file.strip():
-            raise ClipJoinError(f"Segment {idx} is missing a valid 'file' path.")
 
-        seg_path = resolve_path(raw_file, project_dir)
-        if not seg_path.is_file():
-            raise ClipJoinError(f"Segment {idx} video file not found: '{seg_path}'")
+        if not seg_type:
+            if isinstance(raw_file, str) and Path(raw_file).suffix.lower() in IMAGE_EXTS:
+                seg_type = "photo"
+            else:
+                seg_type = "video"
 
-        start = parse_number(seg.get("start"), f"Segment {idx} 'start'")
-        end = parse_number(seg.get("end"), f"Segment {idx} 'end'")
-
-        if start < 0:
-            raise ClipJoinError(
-                f"Segment {idx} ('{raw_file}'): start time ({start:.3f} s) cannot be negative."
-            )
-        if end <= start:
-            raise ClipJoinError(
-                f"Segment {idx} ('{raw_file}'): end time ({end:.3f} s) must be greater than "
-                f"start time ({start:.3f} s)."
-            )
-
-        resolved_seg = seg_path.resolve()
-        if resolved_seg not in duration_cache:
-            probe = probe_media(seg_path)
-            duration_cache[resolved_seg] = get_stream_duration(probe, "video", seg_path)
-        clip_duration = duration_cache[resolved_seg]
-
-        if start > clip_duration + TIME_EPSILON:
-            raise ClipJoinError(
-                f"Segment {idx} ('{raw_file}'): start time ({start:.3f} s) is outside clip "
-                f"duration ({clip_duration:.3f} s)."
-            )
-        if end > clip_duration + TIME_EPSILON:
-            raise ClipJoinError(
-                f"Segment {idx} ('{raw_file}'): end time ({end:.3f} s) is outside clip "
-                f"duration ({clip_duration:.3f} s)."
-            )
-
-        clip_len = end - start
-        hold_to: float | None = None
-        if "hold_to" in seg and seg["hold_to"] is not None:
-            hold_to = parse_number(seg["hold_to"], f"Segment {idx} 'hold_to'")
-            if hold_to < clip_len - 1e-6:
-                raise ClipJoinError(
-                    f"Segment {idx} ('{raw_file}'): hold_to ({hold_to:.3f} s) cannot be shorter "
-                    f"than the trimmed segment length ({clip_len:.3f} s)."
-                )
+        if seg_type not in {"video", "photo", "card"}:
+            raise ClipJoinError(f"Segment {idx} has unsupported type '{seg_type}'.")
 
         zoom = 1.0
         if "zoom" in seg and seg["zoom"] is not None:
             zoom = parse_number(seg["zoom"], f"Segment {idx} 'zoom'")
             if zoom < 1.0 or zoom > 4.0:
                 raise ClipJoinError(
-                    f"Segment {idx} ('{raw_file}'): zoom ({zoom:.2f}) must be between 1.0 and 4.0."
+                    f"Segment {idx}: zoom ({zoom:.2f}) must be between 1.0 and 4.0."
                 )
-        pan_x = 0.0
-        if "pan_x" in seg and seg["pan_x"] is not None:
-            pan_x = max(-1.0, min(1.0, parse_number(seg["pan_x"], f"Segment {idx} 'pan_x'")))
-        pan_y = 0.0
-        if "pan_y" in seg and seg["pan_y"] is not None:
-            pan_y = max(-1.0, min(1.0, parse_number(seg["pan_y"], f"Segment {idx} 'pan_y'")))
+        pan_x = max(-1.0, min(1.0, parse_number(seg.get("pan_x", 0.0), f"Segment {idx} 'pan_x'")))
+        pan_y = max(-1.0, min(1.0, parse_number(seg.get("pan_y", 0.0), f"Segment {idx} 'pan_y'")))
 
-        seg_duration = hold_to if hold_to is not None else clip_len
-        total_duration += seg_duration
+        motion = str(seg.get("motion", "zoom_in" if seg_type == "photo" else "none")).strip().lower()
+        if motion not in VALID_MOTIONS:
+            motion = "none"
+
+        look = str(seg.get("look", "none")).strip().lower()
+        if look not in VALID_LOOKS:
+            look = "none"
+        dim = max(0.0, min(0.75, parse_number(seg.get("dim", 0.0), f"Segment {idx} 'dim'")))
+
+        transition = str(seg.get("transition", "cut")).strip().lower()
+        if transition not in VALID_TRANSITIONS or idx == 1:
+            transition = "cut"
+        transition_dur = max(
+            0.15,
+            min(2.0, parse_number(seg.get("transition_dur", 0.4), f"Segment {idx} 'transition_dur'")),
+        )
+
+        speed = 1.0
+        if "speed" in seg and seg["speed"] is not None:
+            speed = parse_number(seg["speed"], f"Segment {idx} 'speed'")
+            if speed < 0.25 or speed > 4.0:
+                raise ClipJoinError(
+                    f"Segment {idx}: speed ({speed:.2f}) must be between 0.25 and 4.0."
+                )
+
+        keep_audio = bool(seg.get("keep_audio", False))
+        audio_volume_db = max(
+            -36.0,
+            min(12.0, parse_number(seg.get("audio_volume_db", 0.0), f"Segment {idx} 'audio_volume_db'")),
+        )
+
+        seg_path: Path | None = None
+        has_audio = False
+        start = 0.0
+        end = 4.0
+        clip_len = 4.0
+        hold_to: float | None = None
+        color1 = parse_hex_rgb(seg.get("color1"), (20, 24, 36))
+        color2 = parse_hex_rgb(seg.get("color2"), (255, 107, 94))
+        angle = parse_number(seg.get("angle", 135.0), f"Segment {idx} 'angle'")
+
+        if seg_type == "card":
+            if "duration" in seg and seg["duration"] is not None:
+                clip_len = parse_number(seg["duration"], f"Segment {idx} 'duration'")
+            elif "start" in seg and "end" in seg:
+                start = parse_number(seg["start"], f"Segment {idx} 'start'")
+                end = parse_number(seg["end"], f"Segment {idx} 'end'")
+                clip_len = end - start
+            else:
+                clip_len = 4.0
+            if clip_len < 0.2:
+                raise ClipJoinError(f"Segment {idx} card duration ({clip_len:.2f} s) must be >= 0.2 s.")
+            start = 0.0
+            end = clip_len
+            seg_duration = clip_len
+            speed = 1.0
+            keep_audio = False
+        elif seg_type == "photo":
+            if not isinstance(raw_file, str) or not raw_file.strip():
+                raise ClipJoinError(f"Segment {idx} photo is missing a valid 'file' path.")
+            seg_path = resolve_path(raw_file, project_dir)
+            if not seg_path.is_file():
+                raise ClipJoinError(f"Segment {idx} photo file not found: '{seg_path}'")
+            try:
+                with Image.open(seg_path) as im_check:
+                    im_check.verify()
+            except Exception as exc:  # noqa: BLE001
+                raise ClipJoinError(f"Segment {idx} photo ('{raw_file}') could not be opened: {exc}") from exc
+
+            if "duration" in seg and seg["duration"] is not None:
+                clip_len = parse_number(seg["duration"], f"Segment {idx} 'duration'")
+            elif "start" in seg and "end" in seg:
+                start = parse_number(seg["start"], f"Segment {idx} 'start'")
+                end = parse_number(seg["end"], f"Segment {idx} 'end'")
+                clip_len = end - start
+            else:
+                clip_len = 4.0
+            if clip_len < 0.2:
+                raise ClipJoinError(f"Segment {idx} photo duration ({clip_len:.2f} s) must be >= 0.2 s.")
+            start = 0.0
+            end = clip_len
+            seg_duration = clip_len
+            speed = 1.0
+            keep_audio = False
+        else:
+            if not isinstance(raw_file, str) or not raw_file.strip():
+                raise ClipJoinError(f"Segment {idx} is missing a valid 'file' path.")
+            seg_path = resolve_path(raw_file, project_dir)
+            if not seg_path.is_file():
+                raise ClipJoinError(f"Segment {idx} video file not found: '{seg_path}'")
+
+            start = parse_number(seg.get("start"), f"Segment {idx} 'start'")
+            end = parse_number(seg.get("end"), f"Segment {idx} 'end'")
+            if start < 0:
+                raise ClipJoinError(
+                    f"Segment {idx} ('{raw_file}'): start time ({start:.3f} s) cannot be negative."
+                )
+            if end <= start:
+                raise ClipJoinError(
+                    f"Segment {idx} ('{raw_file}'): end time ({end:.3f} s) must be greater than "
+                    f"start time ({start:.3f} s)."
+                )
+
+            resolved_seg = seg_path.resolve()
+            if resolved_seg not in probe_cache:
+                probe = probe_media(seg_path)
+                probe_cache[resolved_seg] = (
+                    get_stream_duration(probe, "video", seg_path),
+                    probe_has_audio(probe),
+                )
+            clip_duration, has_audio = probe_cache[resolved_seg]
+
+            if start > clip_duration + TIME_EPSILON:
+                raise ClipJoinError(
+                    f"Segment {idx} ('{raw_file}'): start time ({start:.3f} s) is outside clip "
+                    f"duration ({clip_duration:.3f} s)."
+                )
+            if end > clip_duration + TIME_EPSILON:
+                raise ClipJoinError(
+                    f"Segment {idx} ('{raw_file}'): end time ({end:.3f} s) is outside clip "
+                    f"duration ({clip_duration:.3f} s)."
+                )
+
+            end = min(end, clip_duration)
+            clip_len = (end - start) / speed
+            if "hold_to" in seg and seg["hold_to"] is not None:
+                hold_to = parse_number(seg["hold_to"], f"Segment {idx} 'hold_to'")
+                if hold_to < clip_len - 1e-6:
+                    raise ClipJoinError(
+                        f"Segment {idx} ('{raw_file}'): hold_to ({hold_to:.3f} s) cannot be shorter "
+                        f"than the trimmed segment length ({clip_len:.3f} s)."
+                    )
+            seg_duration = hold_to if hold_to is not None else clip_len
+
+        eff_tr_dur = 0.0
+        if idx > 1 and transition != "cut":
+            prev_dur = segments[-1]["duration"]
+            eff_tr_dur = min(transition_dur, prev_dur * 0.45, seg_duration * 0.45)
+            eff_tr_dur = max(0.08, eff_tr_dur)
+
+        tl_start = max(0.0, timeline_cursor - eff_tr_dur)
+        tl_end = tl_start + seg_duration
+        timeline_cursor = tl_end
+
         segments.append(
             {
+                "type": seg_type,
                 "file": seg_path,
                 "start": start,
-                "end": min(end, clip_duration),
+                "end": end,
                 "clip_len": clip_len,
                 "hold_to": hold_to,
                 "duration": seg_duration,
+                "tl_start": tl_start,
+                "tl_end": tl_end,
                 "zoom": zoom,
                 "pan_x": pan_x,
                 "pan_y": pan_y,
+                "speed": speed,
+                "motion": motion,
+                "look": look,
+                "dim": dim,
+                "transition": transition,
+                "transition_dur": eff_tr_dur,
+                "keep_audio": keep_audio,
+                "has_audio": has_audio,
+                "audio_volume_db": audio_volume_db,
+                "color1": color1,
+                "color2": color2,
+                "angle": angle,
             }
         )
+
+    total_duration = timeline_cursor
 
     # Canvas dimensions (default 1920x1080; supports 9:16, 1:1, or custom even sizes)
     canvas_w = DEFAULT_WIDTH
@@ -323,6 +567,36 @@ def load_and_validate_project(
             "fade_out": fade_out,
         }
 
+    # Optional SFX stingers
+    raw_sfx = data.get("sfx", [])
+    if raw_sfx is None:
+        raw_sfx = []
+    if not isinstance(raw_sfx, list):
+        raise ClipJoinError("Project JSON 'sfx' must be a list.")
+
+    sfx_list: list[dict[str, Any]] = []
+    for idx, sfx_item in enumerate(raw_sfx, start=1):
+        if not isinstance(sfx_item, dict):
+            raise ClipJoinError(f"SFX item {idx} must be an object.")
+        raw_sfile = sfx_item.get("file")
+        if not isinstance(raw_sfile, str) or not raw_sfile.strip():
+            raise ClipJoinError(f"SFX item {idx} is missing a valid 'file' path.")
+        sfx_path = resolve_sfx_path(raw_sfile, project_dir)
+        if not sfx_path.is_file():
+            raise ClipJoinError(f"SFX item {idx} file not found: '{sfx_path}'")
+        sfx_probe = probe_media(sfx_path)
+        get_stream_duration(sfx_probe, "audio", sfx_path)
+        s_start = max(0.0, parse_number(sfx_item.get("start", 0.0), f"SFX item {idx} 'start'"))
+        s_vol = max(-36.0, min(12.0, parse_number(sfx_item.get("volume_db", -4.0), f"SFX item {idx} 'volume_db'")))
+        if s_start < total_duration + TIME_EPSILON:
+            sfx_list.append(
+                {
+                    "file": sfx_path,
+                    "start": min(s_start, max(0.0, total_duration - 0.05)),
+                    "volume_db": s_vol,
+                }
+            )
+
     # Optional image / logo overlays
     raw_images = data.get("images", [])
     if raw_images is None:
@@ -352,6 +626,13 @@ def load_and_validate_project(
         istart = parse_number(img_item.get("start", 0), f"Image overlay {idx} 'start'")
         iend = parse_number(img_item.get("end", total_duration), f"Image overlay {idx} 'end'")
         iop = parse_number(img_item.get("opacity", 1.0), f"Image overlay {idx} 'opacity'")
+        anim_in = str(img_item.get("anim_in", "fade")).strip().lower()
+        if anim_in not in VALID_ANIM_IN:
+            anim_in = "fade"
+        anim_out = str(img_item.get("anim_out", "cut")).strip().lower()
+        if anim_out not in VALID_ANIM_OUT:
+            anim_out = "cut"
+        anim_dur = max(0.08, min(1.2, parse_number(img_item.get("anim_dur", TEXT_FADE_DURATION), f"Image overlay {idx} 'anim_dur'")))
 
         if iw <= 0:
             raise ClipJoinError(f"Image overlay {idx} ('{raw_ifile}'): width must be positive.")
@@ -373,10 +654,13 @@ def load_and_validate_project(
                 "start": istart,
                 "end": min(iend, total_duration),
                 "opacity": max(0.0, min(1.0, iop)),
+                "anim_in": anim_in,
+                "anim_out": anim_out,
+                "anim_dur": anim_dur,
             }
         )
 
-    # Text layers
+    # Text layers (supports 6-element PRD tuple OR 7-element tuple with motion/CTA box opts)
     raw_texts = data.get("texts", [])
     if raw_texts is None:
         raw_texts = []
@@ -385,11 +669,13 @@ def load_and_validate_project(
 
     texts: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_texts, start=1):
-        if not isinstance(item, (list, tuple)) or len(item) != 6:
+        if not isinstance(item, (list, tuple)) or len(item) not in (6, 7):
             raise ClipJoinError(
-                f"Text item {idx} must be a 6-element list [text, x, y, size, start, end]."
+                f"Text item {idx} must be a 6- or 7-element list [text, x, y, size, start, end, opts?]."
             )
-        content, raw_x, raw_y, raw_size, raw_start, raw_end = item
+        content, raw_x, raw_y, raw_size, raw_start, raw_end = item[:6]
+        opts = item[6] if len(item) == 7 and isinstance(item[6], dict) else {}
+
         if not isinstance(content, str):
             raise ClipJoinError(f"Text item {idx} text must be a string.")
         x = parse_number(raw_x, f"Text item {idx} 'x'")
@@ -420,6 +706,22 @@ def load_and_validate_project(
                 f"duration ({total_duration:.3f} s)."
             )
 
+        color_rgb = parse_hex_rgb(opts.get("color"), (255, 255, 255))
+        bg_raw = str(opts.get("bg", "")).strip()
+        bg_rgb = parse_hex_rgb(bg_raw, (255, 107, 94)) if bg_raw else None
+        bg_alpha = max(0.0, min(1.0, parse_number(opts.get("bg_alpha", 0.92), f"Text item {idx} 'bg_alpha'")))
+        radius = max(0, min(120, int(round(parse_number(opts.get("radius", 18), f"Text item {idx} 'radius'")))))
+        pad_x = max(0, min(140, int(round(parse_number(opts.get("pad_x", 28), f"Text item {idx} 'pad_x'")))))
+        pad_y = max(0, min(100, int(round(parse_number(opts.get("pad_y", 14), f"Text item {idx} 'pad_y'")))))
+        anim_in = str(opts.get("anim_in", "fade")).strip().lower()
+        if anim_in not in VALID_ANIM_IN:
+            anim_in = "fade"
+        anim_out = str(opts.get("anim_out", "cut")).strip().lower()
+        if anim_out not in VALID_ANIM_OUT:
+            anim_out = "cut"
+        default_ad = TEXT_FADE_DURATION if anim_in == "fade" and anim_out == "cut" else 0.3
+        anim_dur = max(0.08, min(1.2, parse_number(opts.get("anim_dur", default_ad), f"Text item {idx} 'anim_dur'")))
+
         texts.append(
             {
                 "text": content,
@@ -428,6 +730,15 @@ def load_and_validate_project(
                 "size": size,
                 "start": t_start,
                 "end": min(t_end, total_duration),
+                "color": color_rgb,
+                "bg": bg_rgb,
+                "bg_alpha": bg_alpha,
+                "radius": radius,
+                "pad_x": pad_x,
+                "pad_y": pad_y,
+                "anim_in": anim_in,
+                "anim_out": anim_out,
+                "anim_dur": anim_dur,
             }
         )
 
@@ -446,6 +757,7 @@ def load_and_validate_project(
         "voice": voice_path,
         "voice_cleanup": voice_cleanup,
         "music": music_cfg,
+        "sfx": sfx_list,
         "segments": segments,
         "images": images,
         "texts": texts,
@@ -464,11 +776,17 @@ def render_text_png(
     height: int,
     scale: float,
     dest_path: Path,
-) -> tuple[int, int] | None:
-    """Render a text layer with drop shadow to a transparent PNG.
+    *,
+    color: tuple[int, int, int] = (255, 255, 255),
+    bg: tuple[int, int, int] | None = None,
+    bg_alpha: float = 0.92,
+    radius: int = 18,
+    pad_x: int = 28,
+    pad_y: int = 14,
+) -> tuple[int, int, int, int] | None:
+    """Render a text layer (with optional CTA pill background box & drop shadow) to a transparent PNG.
 
-    Returns the (offset_x, offset_y) position where the cropped PNG should be
-    overlaid, or None if the rendered layer is completely transparent.
+    Returns (offset_x, offset_y, crop_w, crop_h) or None if completely transparent.
     """
     sx = x * scale
     sy = y * scale
@@ -477,32 +795,51 @@ def render_text_png(
     blur_radius = SHADOW_BLUR_RADIUS * scale
 
     font = ImageFont.truetype(str(font_path), font_size)
+    text_rgba = (color[0], color[1], color[2], 255)
 
     shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     shadow_draw = ImageDraw.Draw(shadow)
     fg = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     fg_draw = ImageDraw.Draw(fg)
 
-    if "\n" in text:
-        shadow_draw.multiline_text(
-            (sx, sy + shadow_dy),
-            text,
-            font=font,
-            fill=SHADOW_COLOR,
-            anchor="mm",
-            align="center",
-        )
-        fg_draw.multiline_text(
-            (sx, sy),
-            text,
-            font=font,
-            fill=TEXT_COLOR,
-            anchor="mm",
-            align="center",
-        )
+    # Optional CTA pill / highlight box behind text
+    if bg is not None:
+        if "\n" in text:
+            tb = fg_draw.multiline_textbbox((sx, sy), text, font=font, anchor="mm", align="center")
+        else:
+            tb = fg_draw.textbbox((sx, sy), text, font=font, anchor="mm")
+        px = max(2, round(pad_x * scale))
+        py = max(2, round(pad_y * scale))
+        rad = max(0, round(radius * scale))
+        box = (tb[0] - px, tb[1] - py, tb[2] + px, tb[3] + py)
+        sbox = (box[0], box[1] + shadow_dy * 1.4, box[2], box[3] + shadow_dy * 1.4)
+        shadow_draw.rounded_rectangle(sbox, radius=rad, fill=(0, 0, 0, 145))
+        fg_draw.rounded_rectangle(box, radius=rad, fill=(bg[0], bg[1], bg[2], round(255 * bg_alpha)))
+        if "\n" in text:
+            fg_draw.multiline_text((sx, sy), text, font=font, fill=text_rgba, anchor="mm", align="center")
+        else:
+            fg_draw.text((sx, sy), text, font=font, fill=text_rgba, anchor="mm")
     else:
-        shadow_draw.text((sx, sy + shadow_dy), text, font=font, fill=SHADOW_COLOR, anchor="mm")
-        fg_draw.text((sx, sy), text, font=font, fill=TEXT_COLOR, anchor="mm")
+        if "\n" in text:
+            shadow_draw.multiline_text(
+                (sx, sy + shadow_dy),
+                text,
+                font=font,
+                fill=SHADOW_COLOR,
+                anchor="mm",
+                align="center",
+            )
+            fg_draw.multiline_text(
+                (sx, sy),
+                text,
+                font=font,
+                fill=text_rgba,
+                anchor="mm",
+                align="center",
+            )
+        else:
+            shadow_draw.text((sx, sy + shadow_dy), text, font=font, fill=SHADOW_COLOR, anchor="mm")
+            fg_draw.text((sx, sy), text, font=font, fill=text_rgba, anchor="mm")
 
     if blur_radius > 0:
         shadow = shadow.filter(ImageFilter.GaussianBlur(radius=blur_radius))
@@ -520,7 +857,7 @@ def render_text_png(
 
     cropped = combined.crop((left, top, right, bottom))
     cropped.save(dest_path, format="PNG")
-    return left, top
+    return left, top, right - left, bottom - top
 
 
 def render_image_png(
@@ -533,7 +870,7 @@ def render_image_png(
     height: int,
     scale: float,
     dest_path: Path,
-) -> tuple[int, int] | None:
+) -> tuple[int, int, int, int] | None:
     """Render a positioned, resized, opacity-adjusted image overlay to a cropped RGBA PNG."""
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
@@ -562,7 +899,69 @@ def render_image_png(
     right = min(width, bbox[2] + (bbox[2] & 1))
     bottom = min(height, bbox[3] + (bbox[3] & 1))
     canvas.crop((left, top, right, bottom)).save(dest_path, format="PNG")
-    return left, top
+    return left, top, right - left, bottom - top
+
+
+def build_motion_crop_filter(
+    motion: str,
+    width: int,
+    height: int,
+    dur: float,
+    zoom: float,
+    pan_x: float,
+    pan_y: float,
+) -> str:
+    """Return FFmpeg scale+crop chain supporting static framing OR smooth Ken Burns motion."""
+    safe_dur = max(0.2, dur)
+    if motion == "none":
+        sw = max(width, round(width * zoom))
+        sh = max(height, round(height * zoom))
+        sw += sw % 2
+        sh += sh % 2
+        fx = (1.0 - pan_x) * 0.5
+        fy = (1.0 - pan_y) * 0.5
+        crop_expr = (
+            f"crop={width}:{height}"
+            if abs(pan_x) < 1e-6 and abs(pan_y) < 1e-6
+            else f"crop={width}:{height}:(iw-ow)*{fx:.6f}:(ih-oh)*{fy:.6f}"
+        )
+        return f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,{crop_expr}"
+
+    base_z = max(1.0, zoom)
+    if motion in ("pan_left", "pan_right", "pan_up"):
+        sw = max(width + 24, round(width * max(1.16, base_z * 1.12)))
+        sh = max(height + 24, round(height * max(1.16, base_z * 1.12)))
+        sw += sw % 2
+        sh += sh % 2
+        prog = f"min(1,max(0,t/{safe_dur:.6f}))"
+        if motion == "pan_left":
+            cx = f"(iw-ow)*(1-{prog})"
+            cy = "(ih-oh)*0.5"
+        elif motion == "pan_right":
+            cx = f"(iw-ow)*{prog}"
+            cy = "(ih-oh)*0.5"
+        else:  # pan_up
+            cx = "(iw-ow)*0.5"
+            cy = f"(ih-oh)*(1-{prog})"
+        return f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:x='{cx}':y='{cy}'"
+
+    # Smooth zoom_in / zoom_out using eval=frame scale + center crop
+    z_max = min(4.0, base_z * 1.16)
+    sw = max(width, round(width * z_max))
+    sh = max(height, round(height * z_max))
+    sw += sw % 2
+    sh += sh % 2
+    prog = f"min(1,max(0,t/{safe_dur:.6f}))"
+    if motion == "zoom_in":
+        scale_f = f"(1.0+0.15*{prog})"
+    else:  # zoom_out
+        scale_f = f"(1.15-0.15*{prog})"
+    return (
+        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={sw}:{sh},"
+        f"scale=w='max({width},trunc({width}*{scale_f}/2)*2)':h='max({height},trunc({height}*{scale_f}/2)*2)':eval=frame:flags=bilinear,"
+        f"crop={width}:{height}"
+    )
 
 
 def render_project(project_path: Path, preview: bool = False, output_override: Path | None = None) -> Path:
@@ -621,8 +1020,13 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                         "path": png_path,
                         "ox": pos[0],
                         "oy": pos[1],
+                        "ow": pos[2],
+                        "oh": pos[3],
                         "start": item["start"],
                         "end": item["end"],
+                        "anim_in": item["anim_in"],
+                        "anim_out": item["anim_out"],
+                        "anim_dur": item["anim_dur"],
                     }
                 )
 
@@ -641,6 +1045,12 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                 height=height,
                 scale=scale,
                 dest_path=png_path,
+                color=item["color"],
+                bg=item["bg"],
+                bg_alpha=item["bg_alpha"],
+                radius=item["radius"],
+                pad_x=item["pad_x"],
+                pad_y=item["pad_y"],
             )
             if pos is not None:
                 overlay_layers.append(
@@ -648,8 +1058,13 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                         "path": png_path,
                         "ox": pos[0],
                         "oy": pos[1],
+                        "ow": pos[2],
+                        "oh": pos[3],
                         "start": item["start"],
                         "end": item["end"],
+                        "anim_in": item["anim_in"],
+                        "anim_out": item["anim_out"],
+                        "anim_dur": item["anim_dur"],
                     }
                 )
 
@@ -658,43 +1073,79 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
         filter_parts: list[str] = []
         input_idx = 0
 
-        # 1. Video segment inputs (one input per segment avoids split buffering in RAM)
+        has_any_transition = any(s["transition"] != "cut" for s in config["segments"][1:])
+        clip_audio_inputs: list[tuple[int, dict[str, Any]]] = []
+
+        # 1. Video / Photo / Card segment inputs
         seg_labels: list[str] = []
         for idx, seg in enumerate(config["segments"]):
-            cmd.extend(["-i", str(seg["file"])])
             seg_label = f"seg{idx}"
-            zoom = seg.get("zoom", 1.0)
-            pan_x = seg.get("pan_x", 0.0)
-            pan_y = seg.get("pan_y", 0.0)
-            sw = max(width, round(width * zoom))
-            sh = max(height, round(height * zoom))
-            sw += sw % 2
-            sh += sh % 2
-            fx = (1.0 - pan_x) * 0.5
-            fy = (1.0 - pan_y) * 0.5
-            crop_expr = (
-                f"crop={width}:{height}"
-                if abs(pan_x) < 1e-6 and abs(pan_y) < 1e-6
-                else f"crop={width}:{height}:(iw-ow)*{fx:.6f}:(ih-oh)*{fy:.6f}"
-            )
-            chain = (
-                f"[{input_idx}:v]"
-                f"trim=start={seg['start']:.6f}:end={seg['end']:.6f},"
-                f"setpts=PTS-STARTPTS,"
-                f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"{crop_expr},"
-                f"setsar=1,"
-                f"format=yuv420p"
-            )
-            hold_to = seg["hold_to"]
-            if hold_to is not None and hold_to > seg["clip_len"] + 1e-6:
-                extra = hold_to - seg["clip_len"]
-                # Add a 1s cushion before trimming so frame quantization never comes up short.
-                chain += (
-                    f",tpad=stop_mode=clone:stop_duration={extra + 1.0:.6f},"
-                    f"trim=duration={hold_to:.6f},"
-                    f"setpts=PTS-STARTPTS"
+            seg_type = seg["type"]
+            seg_dur = seg["duration"]
+
+            if seg_type == "card":
+                card_png = tmp_dir_path / f"card_{idx:03d}.png"
+                render_gradient_card_png(
+                    seg["color1"],
+                    seg["color2"],
+                    seg["angle"],
+                    width,
+                    height,
+                    card_png,
                 )
+                cmd.extend(["-loop", "1", "-framerate", str(FPS), "-t", f"{seg_dur + 0.15:.6f}", "-i", str(card_png)])
+                motion_chain = build_motion_crop_filter(
+                    seg["motion"], width, height, seg_dur, seg["zoom"], seg["pan_x"], seg["pan_y"]
+                )
+                chain = (
+                    f"[{input_idx}:v]"
+                    f"trim=duration={seg_dur:.6f},setpts=PTS-STARTPTS,"
+                    f"{motion_chain},setsar=1"
+                )
+            elif seg_type == "photo":
+                cmd.extend(["-loop", "1", "-framerate", str(FPS), "-t", f"{seg_dur + 0.15:.6f}", "-i", str(seg["file"])])
+                motion_chain = build_motion_crop_filter(
+                    seg["motion"], width, height, seg_dur, seg["zoom"], seg["pan_x"], seg["pan_y"]
+                )
+                chain = (
+                    f"[{input_idx}:v]"
+                    f"trim=duration={seg_dur:.6f},setpts=PTS-STARTPTS,"
+                    f"{motion_chain},setsar=1"
+                )
+            else:
+                cmd.extend(["-i", str(seg["file"])])
+                if seg["keep_audio"] and seg["has_audio"]:
+                    clip_audio_inputs.append((input_idx, seg))
+                speed = seg["speed"]
+                pts_expr = "PTS-STARTPTS" if abs(speed - 1.0) < 1e-4 else f"(PTS-STARTPTS)/{speed:.6f}"
+                motion_chain = build_motion_crop_filter(
+                    seg["motion"], width, height, seg["clip_len"], seg["zoom"], seg["pan_x"], seg["pan_y"]
+                )
+                chain = (
+                    f"[{input_idx}:v]"
+                    f"trim=start={seg['start']:.6f}:end={seg['end']:.6f},"
+                    f"setpts={pts_expr},"
+                    f"{motion_chain},"
+                    f"setsar=1"
+                )
+                hold_to = seg["hold_to"]
+                if hold_to is not None and hold_to > seg["clip_len"] + 1e-6:
+                    extra = hold_to - seg["clip_len"]
+                    chain += (
+                        f",tpad=stop_mode=clone:stop_duration={extra + 1.0:.6f},"
+                        f"trim=duration={hold_to:.6f},"
+                        f"setpts=PTS-STARTPTS"
+                    )
+
+            look_flt = look_filter_chain(seg["look"], seg["dim"])
+            if look_flt:
+                chain += f",{look_flt}"
+
+            if has_any_transition:
+                chain += f",fps={FPS},trim=duration={seg_dur:.6f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p"
+            else:
+                chain += ",format=yuv420p"
+
             chain += f"[{seg_label}]"
             filter_parts.append(chain)
             seg_labels.append(f"[{seg_label}]")
@@ -712,6 +1163,13 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
         if config["music"] is not None:
             cmd.extend(["-stream_loop", "-1", "-i", str(config["music"]["file"])])
             music_idx = input_idx
+            input_idx += 1
+
+        # 2c. Optional SFX inputs
+        sfx_inputs: list[tuple[int, dict[str, Any]]] = []
+        for sfx_item in config["sfx"]:
+            cmd.extend(["-i", str(sfx_item["file"])])
+            sfx_inputs.append((input_idx, sfx_item))
             input_idx += 1
 
         # 3. Image & Text PNG overlay inputs
@@ -733,34 +1191,108 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
             layer_inputs.append((input_idx, layer))
             input_idx += 1
 
-        # 4. Concatenate segments and set output fps
-        if len(seg_labels) > 1:
-            filter_parts.append(
-                f"{''.join(seg_labels)}concat=n={len(seg_labels)}:v=1:a=0,"
-                f"fps={FPS},trim=duration={total_duration:.6f},setpts=PTS-STARTPTS[v0]"
-            )
+        # 4. Join segments (exact concat if all hard cuts, or pairwise xfade/concat when transitions used)
+        if not has_any_transition:
+            if len(seg_labels) > 1:
+                filter_parts.append(
+                    f"{''.join(seg_labels)}concat=n={len(seg_labels)}:v=1:a=0,"
+                    f"fps={FPS},trim=duration={total_duration:.6f},setpts=PTS-STARTPTS[v0]"
+                )
+            else:
+                filter_parts.append(
+                    f"{seg_labels[0]}fps={FPS},trim=duration={total_duration:.6f},"
+                    f"setpts=PTS-STARTPTS[v0]"
+                )
         else:
+            cur_stream = seg_labels[0]
+            acc_dur = config["segments"][0]["duration"]
+            for idx in range(1, len(seg_labels)):
+                seg = config["segments"][idx]
+                out_lbl = f"m{idx}"
+                tr = seg["transition"]
+                tr_d = seg["transition_dur"]
+                if tr != "cut" and tr_d > 0.05:
+                    offset = max(0.0, acc_dur - tr_d)
+                    filter_parts.append(
+                        f"{cur_stream}{seg_labels[idx]}"
+                        f"xfade=transition={tr}:duration={tr_d:.6f}:offset={offset:.6f}[{out_lbl}]"
+                    )
+                    acc_dur = offset + seg["duration"]
+                else:
+                    filter_parts.append(
+                        f"{cur_stream}{seg_labels[idx]}concat=n=2:v=1:a=0,settb=AVTB[{out_lbl}]"
+                    )
+                    acc_dur += seg["duration"]
+                cur_stream = f"[{out_lbl}]"
             filter_parts.append(
-                f"{seg_labels[0]}fps={FPS},trim=duration={total_duration:.6f},"
-                f"setpts=PTS-STARTPTS[v0]"
+                f"{cur_stream}fps={FPS},trim=duration={total_duration:.6f},setpts=PTS-STARTPTS[v0]"
             )
 
-        # 5. Chain alpha-faded overlays (images first, then text captions)
+        # 5. Chain animated overlays (images first, then text captions)
         current_v = "v0"
+        slide_dist = max(12, round(72 * scale))
         for idx, (png_in_idx, layer) in enumerate(layer_inputs):
             start = layer["start"]
             end = layer["end"]
-            fade_d = min(TEXT_FADE_DURATION, end - start)
+            dur = max(0.05, end - start)
+            anim_in = layer["anim_in"]
+            anim_out = layer["anim_out"]
+            ad = min(layer["anim_dur"], dur * 0.48)
             ov_label = f"ov{idx}"
             next_v = f"v{idx + 1}"
-            filter_parts.append(
-                f"[{png_in_idx}:v]format=rgba,"
-                f"fade=t=in:st=0:d={fade_d:.6f}:alpha=1,"
-                f"setpts=PTS+{start:.6f}/TB[{ov_label}]"
-            )
+
+            ov_flt = f"[{png_in_idx}:v]format=rgba"
+            if anim_in != "none":
+                fade_d = min(ad if anim_in != "fade" else min(TEXT_FADE_DURATION, ad), dur)
+                ov_flt += f",fade=t=in:st=0:d={fade_d:.6f}:alpha=1"
+            if anim_out in ("fade", "slide_down"):
+                fo_st = max(0.0, dur - ad)
+                ov_flt += f",fade=t=out:st={fo_st:.6f}:d={ad:.6f}:alpha=1"
+
+            ov_flt += f",setpts=PTS+{start:.6f}/TB"
+
+            ox = layer["ox"]
+            oy = layer["oy"]
+            cx = ox + layer["ow"] / 2.0
+            cy = oy + layer["oh"] / 2.0
+
+            u_in = f"min(1,max(0,(t-{start:.6f})/{ad:.6f}))"
+            ease_in = f"(1-pow(1-{u_in},3))"
+
+            if anim_in == "pop":
+                ov_flt += f",scale=w='max(2,iw*(0.65+0.35*{ease_in}))':h=-2:eval=frame"
+                x_expr = f"'{cx:.2f}-overlay_w/2'"
+                y_expr = f"'{cy:.2f}-overlay_h/2'"
+            elif anim_in == "zoom":
+                ov_flt += f",scale=w='max(2,iw*(1.28-0.28*{ease_in}))':h=-2:eval=frame"
+                x_expr = f"'{cx:.2f}-overlay_w/2'"
+                y_expr = f"'{cy:.2f}-overlay_h/2'"
+            elif anim_in == "slide_up":
+                x_expr = str(ox)
+                y_expr = f"'{oy}+{slide_dist}*(1-{ease_in})'"
+            elif anim_in == "slide_down":
+                x_expr = str(ox)
+                y_expr = f"'{oy}-{slide_dist}*(1-{ease_in})'"
+            elif anim_in == "slide_left":
+                x_expr = f"'{ox}+{slide_dist}*(1-{ease_in})'"
+                y_expr = str(oy)
+            elif anim_in == "slide_right":
+                x_expr = f"'{ox}-{slide_dist}*(1-{ease_in})'"
+                y_expr = str(oy)
+            else:
+                x_expr = str(ox)
+                y_expr = str(oy)
+
+            if anim_out == "slide_down":
+                out_st = max(start, end - ad)
+                u_out = f"min(1,max(0,(t-{out_st:.6f})/{ad:.6f}))"
+                base_y = y_expr.strip("'")
+                y_expr = f"'{base_y}+{slide_dist}*pow({u_out},2)'"
+
+            filter_parts.append(f"{ov_flt}[{ov_label}]")
             filter_parts.append(
                 f"[{current_v}][{ov_label}]"
-                f"overlay={layer['ox']}:{layer['oy']}:"
+                f"overlay=x={x_expr}:y={y_expr}:"
                 f"enable='gte(t,{start:.6f})*lt(t,{end:.6f})':"
                 f"eof_action=pass[{next_v}]"
             )
@@ -768,8 +1300,9 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
 
         filter_parts.append(f"[{current_v}]format=yuv420p[vout]")
 
-        # 6. Audio filter chain (ignore clips' audio; optional voice cleanup + background music)
-        voice_label: str | None = None
+        # 6. Unified Audio Filter Bus (Voice + Music + Kept Clip Audio + SFX)
+        audio_buses: list[str] = []
+
         if voice_idx is not None:
             voice_chain = f"[{voice_idx}:a]"
             if config["voice_cleanup"]:
@@ -784,12 +1317,9 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
                 f"atrim=0:{total_duration:.6f},"
                 f"asetpts=PTS-STARTPTS"
             )
-            if music_idx is not None:
-                filter_parts.append(f"{voice_chain}[vo_clean]")
-                voice_label = "[vo_clean]"
-            else:
-                filter_parts.append(f"{voice_chain}[aout]")
-                voice_label = "[aout]"
+            lbl = "bus_vo"
+            filter_parts.append(f"{voice_chain}[{lbl}]")
+            audio_buses.append(f"[{lbl}]")
 
         if music_idx is not None:
             mcfg = config["music"]
@@ -807,21 +1337,51 @@ def render_project(project_path: Path, preview: bool = False, output_override: P
             if fo > 0.01:
                 fo_st = max(0.0, total_duration - fo)
                 m_chain += f",afade=t=out:st={fo_st:.3f}:d={fo:.3f}"
-            if voice_label is not None:
-                filter_parts.append(f"{m_chain}[mus_bed]")
-                filter_parts.append(
-                    f"{voice_label}[mus_bed]"
-                    f"amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-                    f"alimiter=limit=0.84[aout]"
-                )
-            else:
-                filter_parts.append(f"{m_chain}[aout]")
+            lbl = "bus_mus"
+            filter_parts.append(f"{m_chain}[{lbl}]")
+            audio_buses.append(f"[{lbl}]")
 
-        if voice_idx is None and music_idx is None:
+        for c_i, (seg_in_idx, seg) in enumerate(clip_audio_inputs):
+            delay_ms = max(0, int(round(seg["tl_start"] * 1000)))
+            c_chain = (
+                f"[{seg_in_idx}:a]"
+                f"atrim=start={seg['start']:.6f}:end={seg['end']:.6f},"
+                f"asetpts=PTS-STARTPTS"
+            )
+            if abs(seg["speed"] - 1.0) > 1e-4:
+                c_chain += f",{build_atempo_chain(seg['speed'])}"
+            if abs(seg["audio_volume_db"]) > 0.05:
+                c_chain += f",volume={seg['audio_volume_db']:.2f}dB"
+            if delay_ms > 0:
+                c_chain += f",adelay={delay_ms}:all=1"
+            c_chain += f",apad,atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS"
+            lbl = f"bus_ca{c_i}"
+            filter_parts.append(f"{c_chain}[{lbl}]")
+            audio_buses.append(f"[{lbl}]")
+
+        for s_i, (sfx_in_idx, sfx_item) in enumerate(sfx_inputs):
+            delay_ms = max(0, int(round(sfx_item["start"] * 1000)))
+            s_chain = f"[{sfx_in_idx}:a]volume={sfx_item['volume_db']:.2f}dB"
+            if delay_ms > 0:
+                s_chain += f",adelay={delay_ms}:all=1"
+            s_chain += f",apad,atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS"
+            lbl = f"bus_sfx{s_i}"
+            filter_parts.append(f"{s_chain}[{lbl}]")
+            audio_buses.append(f"[{lbl}]")
+
+        if not audio_buses:
             filter_parts.append(
                 f"anullsrc=channel_layout=stereo:sample_rate={AUDIO_SAMPLE_RATE},"
                 f"atrim=0:{total_duration:.6f},"
                 f"asetpts=PTS-STARTPTS[aout]"
+            )
+        elif len(audio_buses) == 1:
+            filter_parts.append(f"{audio_buses[0]}anull[aout]")
+        else:
+            filter_parts.append(
+                f"{''.join(audio_buses)}"
+                f"amix=inputs={len(audio_buses)}:duration=first:dropout_transition=0:normalize=0,"
+                f"alimiter=limit=0.84,atrim=0:{total_duration:.6f},asetpts=PTS-STARTPTS[aout]"
             )
 
         filter_complex = ";".join(filter_parts)
@@ -936,7 +1496,7 @@ def detect_pauses(audio_path: Path) -> list[tuple[float, float, float]]:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="clipjoin.py",
-        description="Trim and join video clips with timed text and voiceover.",
+        description="Trim and join video clips with motion graphics, timed text, SFX, and voiceover.",
     )
     parser.add_argument(
         "project",
@@ -946,7 +1506,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--preview",
         action="store_true",
-        help="Render at 640x360 with scaled text for faster checks.",
+        help="Render at draft preview resolution with scaled text for faster checks.",
     )
     parser.add_argument(
         "--pauses",
@@ -998,7 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
             preview=args.preview,
             output_override=output_override,
         )
-        mode = f"{PREVIEW_WIDTH}x{PREVIEW_HEIGHT} preview" if args.preview else f"{DEFAULT_WIDTH}x{DEFAULT_HEIGHT}"
+        mode = "preview" if args.preview else "full"
         print(f"Rendered {mode} MP4: {out}")
         return 0
     except ClipJoinError as exc:
