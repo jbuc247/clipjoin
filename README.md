@@ -69,3 +69,18 @@ python clipjoin.py project.json --preview -o preview.mp4
 # List silences in a voiceover (-35 dB, >= 0.2 s)
 python clipjoin.py --pauses voice.mp3
 ```
+
+## Option 3: AI Agent MCP Server (Termux + Cloudflared)
+
+Control ClipJoin directly from any MCP-compatible AI agent (Claude Desktop, Cursor, Antigravity, Gemini CLI, or remote cloud agents) using zero extra Python dependencies:
+
+```bash
+# Local stdio MCP (same machine / local AI agent)
+python mcp_server.py
+
+# Remote HTTPS MCP on Android Termux via Cloudflare Tunnel (auto-generates Bearer token)
+pkg install -y cloudflared
+python mcp_server.py --http --tunnel
+```
+
+See **[MCP.md](MCP.md)** for full Termux + Cloudflared instructions, permanent named tunnels, client JSON configs, and all 12 MCP tools.
